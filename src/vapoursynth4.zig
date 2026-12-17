@@ -177,6 +177,7 @@ pub const FilterFlags = packed struct(c_int) {
 pub const NodeResidency = enum(c_int) {
     CPU = 0,
     GPU = 1,
+    _,
 };
 
 /// Used to indicate the type of a VSFrame or VSNode object.
@@ -446,7 +447,8 @@ pub const CacheMode = enum(c_int) {
 };
 
 /// Returns a pointer to the global VSAPI instance.
-/// Returns NULL if the requested API version is not supported or if the system does not meet the minimum requirements to run VapourSynth. It is recommended to pass VAPOURSYNTH_API_VERSION.
+/// Returns NULL if the requested API version is not supported or if the system does not meet the minimum requirements to run VapourSynth.
+/// Pass the minimum `ApiVersion` you need (e.g. `@backingInt(ApiVersion.v4_1)` for broad compatibility, or `VAPOURSYNTH_API_VERSION` for R82 / 4.3+).
 pub const GetVapourSynthAPI = ?*const fn (c_int) callconv(.c) ?*const API;
 /// User-defined function called by the core to create an instance of the filter. This function is often named fooCreate.
 /// In this function, the filter’s input parameters should be retrieved and validated, the filter’s private instance data should be initialised,
@@ -748,4 +750,6 @@ pub const API = extern struct {
     getFrameResidency: ?*const fn (?*const Frame) callconv(.c) NodeResidency,
 };
 
+/// Returns the global VSAPI table for `version`, or NULL if unsupported.
+/// Pass the minimum `ApiVersion` you need (e.g. `@backingInt(ApiVersion.v4_1)` for pre-R82 installs; `VAPOURSYNTH_API_VERSION` (4.3) requires R82+).
 pub extern fn getVapourSynthAPI(version: c_int) ?*const API;

@@ -787,6 +787,14 @@ const MockState = struct {
             err.?.* = .Success;
             return 999;
         }
+        if (std.mem.eql(u8, k, "neg_enum")) {
+            err.?.* = .Success;
+            return -1;
+        }
+        if (std.mem.eql(u8, k, "huge_enum")) {
+            err.?.* = .Success;
+            return @as(i64, std.math.maxInt(u32)) + 5;
+        }
         err.?.* = .Unset;
         return 0;
     }
@@ -922,6 +930,12 @@ test "mock-vtable: ZMap empty strings, empty arrays, comptime get/set, and setEr
     try testing.expectEqual(false, m.getAt(bool, "flag", 1).?);
     try testing.expectEqual(vsc.MatrixCoefficient.BT709, m.getReservedProp(.Matrix).?);
     try testing.expect(m.get(vsc.MatrixCoefficient, "bad_enum") == null);
+    // Out-of-range integers must return null rather than clamping via lossyCastInt.
+    const SmallEnum = enum(u8) { zero = 0, max = 255 };
+    try testing.expect(m.get(SmallEnum, "bad_enum") == null);
+    try testing.expect(m.get(SmallEnum, "neg_enum") == null);
+    try testing.expect(m.get(vs.PresetVideoFormat, "neg_enum") == null);
+    try testing.expect(m.get(vs.PresetVideoFormat, "huge_enum") == null);
 
     m.setReservedProp(.Range, .FULL);
     try testing.expectEqual(1, MockState.last_set_int);

@@ -120,16 +120,18 @@ pub fn ZFrame(comptime FT: type) type {
         }
 
         /// Returns a read-only typed slice for `plane` (`u8` for raw bytes, `u16`/`f32` for typed samples).
+        /// CPU-resident frames only (GPU frames have no host pointer).
         pub fn getReadSlice(self: *const Self, comptime T: type, plane: usize) []const T {
             return self.planeSlice(T, false, plane);
         }
 
-        /// Returns all 3 read-only planes of a 3-plane frame.
+        /// Returns all 3 read-only planes of a 3-plane CPU-resident frame.
         pub fn getReadSlices(self: *const Self, comptime T: type) [3][]const T {
             return .{ self.getReadSlice(T, 0), self.getReadSlice(T, 1), self.getReadSlice(T, 2) };
         }
 
         /// Returns a read-write typed slice for `plane` (`u8` for raw bytes, `u16`/`f32` for typed samples).
+        /// CPU-resident frames only (GPU frames have no host pointer).
         pub fn getWriteSlice(self: *const Self, comptime T: type, plane: usize) []T {
             return self.planeSlice(T, true, plane);
         }

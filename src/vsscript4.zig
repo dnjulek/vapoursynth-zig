@@ -36,7 +36,8 @@ pub const ScriptGetFlags = packed struct(c_int) {
 pub const API = extern struct {
     /// Returns the highest supported VSSCRIPT_API_VERSION
     getAPIVersion: ?*const fn () callconv(.c) c_int,
-    /// Convenience function for retrieving a VSAPI pointer without having to use the VapourSynth library. Always pass VAPOURSYNTH_API_VERSION
+    /// Convenience function for retrieving a VSAPI pointer without having to use the VapourSynth library.
+    /// Pass the minimum `vs.ApiVersion` you need (e.g. `@backingInt(vs.ApiVersion.v4_1)` for pre-R82 cores, or `vs.VAPOURSYNTH_API_VERSION` for 4.3+).
     getVSAPI: ?*const fn (version: c_int) callconv(.c) ?*const vs.API,
     /// Providing a pre-created core is useful for setting core creation flags, log callbacks, preload specific plugins and many other things.
     /// You must create a VSScript object before evaluating a script. Always takes ownership of the core even on failure. Returns NULL on failure.
@@ -80,6 +81,8 @@ pub const API = extern struct {
     getVariableEx: ?*const fn (handle: ?*VSScript, name: [*:0]const u8, dst: ?*vs.Map, flags: ScriptGetFlags) callconv(.c) c_int,
 };
 
+/// Returns the VSScript API table for `version`, or NULL if unsupported.
+/// Pass the minimum `ApiVersion` you need (e.g. `@backingInt(ApiVersion.v4_1)` for pre-R82 installs; `VSSCRIPT_API_VERSION` (4.4) requires R82+).
 pub extern fn getVSScriptAPI(version: c_int) ?*const API;
 /// Added in VSScript API 4.3: returns why getVSScriptAPI() returned NULL, or NULL if it never has.
 pub extern fn getVSScriptAPILastError() ?[*:0]const u8;

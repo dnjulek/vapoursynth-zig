@@ -86,6 +86,7 @@ pub const DrainResult = enum(c_int) {
     incomplete = 1,
     /// Device was reset or lost; nothing is executing any more.
     device_lost = 2,
+    _,
 
     pub inline fn isSafeToDestroy(self: DrainResult) bool {
         return self == .drained or self == .device_lost;

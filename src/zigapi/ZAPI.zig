@@ -97,24 +97,29 @@ pub fn createVideoFilter2(self: *const ZAPI, name: [:0]const u8, vi: *const Vide
     return self.vsapi.createVideoFilter2.?(name.ptr, vi, gf, free, mode, ptr, len, instance_data, self.core);
 }
 /// Same as createVideoFilter plus FilterFlags (API 4.3).
+/// Requires a core supporting API 4.3 (`ZAPI.Plugin(.v4_3)` or a runtime `getAPIVersion()` check).
 pub fn createVideoFilterEx(self: *const ZAPI, out: ?*Map, name: [:0]const u8, vi: *const VideoInfo, gf: FilterGetFrame, free: FilterFree, mode: FilterMode, flags: FilterFlags, deps: ?[]const FilterDependency, data: ?*anyopaque) void {
     const ptr, const len = depsPtrLen(deps);
     self.vsapi.createVideoFilterEx.?(out, name.ptr, vi, gf, free, mode, flags, ptr, len, data, self.core);
 }
 /// Same as createVideoFilter2 plus FilterFlags (API 4.3).
+/// Requires a core supporting API 4.3 (`ZAPI.Plugin(.v4_3)` or a runtime `getAPIVersion()` check).
 pub fn createVideoFilterEx2(self: *const ZAPI, name: [:0]const u8, vi: *const VideoInfo, gf: FilterGetFrame, free: FilterFree, mode: FilterMode, flags: FilterFlags, deps: ?[]const FilterDependency, instance_data: ?*anyopaque) ?*Node {
     const ptr, const len = depsPtrLen(deps);
     return self.vsapi.createVideoFilterEx2.?(name.ptr, vi, gf, free, mode, flags, ptr, len, instance_data, self.core);
 }
 /// Returns the core's Vulkan GPU API table (API 4.3).
+/// Requires a core supporting API 4.3 (`ZAPI.Plugin(.v4_3)` or a runtime `getAPIVersion()` check).
 pub fn getVulkanAPI(self: *const ZAPI) *const vsvk.API {
     return self.vsapi.getVulkanAPI.?();
 }
 /// Returns NodeResidency; .GPU when the node was created with gpu_output (API 4.3).
+/// Requires a core supporting API 4.3 (`ZAPI.Plugin(.v4_3)` or a runtime `getAPIVersion()` check).
 pub fn getNodeResidency(self: *const ZAPI, node: ?*Node) NodeResidency {
     return self.vsapi.getNodeResidency.?(node);
 }
 /// Returns NodeResidency for a frame (API 4.3).
+/// Requires a core supporting API 4.3 (`ZAPI.Plugin(.v4_3)` or a runtime `getAPIVersion()` check).
 pub fn getFrameResidency(self: *const ZAPI, frame: ?*const Frame) NodeResidency {
     return self.vsapi.getFrameResidency.?(frame);
 }
@@ -203,12 +208,14 @@ pub fn getFramePropertiesRW(self: *const ZAPI, frame: ?*Frame) ?*Map {
 pub fn getStride(self: *const ZAPI, frame: ?*const Frame, plane: i32) isize {
     return self.vsapi.getStride.?(frame, plane);
 }
-/// Returns a read-only pointer to a plane or channel of a frame. Returns NULL if an invalid plane or channel number is passed.
+/// Returns a read-only pointer to a plane or channel of a CPU-resident frame.
+/// Only valid on CPU frames with a valid plane/channel index (GPU frames return NULL from the core).
 /// Don’t assume all three planes of a frame are allocated in one contiguous chunk (they’re not).
 pub fn getReadPtr(self: *const ZAPI, frame: ?*const Frame, plane: i32) [*]const u8 {
     return self.vsapi.getReadPtr.?(frame, plane).?;
 }
-/// Returns a read-write pointer to a plane or channel of a frame. Returns NULL if an invalid plane or channel number is passed.
+/// Returns a read-write pointer to a plane or channel of a CPU-resident frame.
+/// Only valid on CPU frames with a valid plane/channel index (GPU frames return NULL from the core).
 /// Don’t assume all three planes of a frame are allocated in one contiguous chunk (they’re not).
 pub fn getWritePtr(self: *const ZAPI, frame: ?*Frame, plane: i32) [*]u8 {
     return self.vsapi.getWritePtr.?(frame, plane).?;
@@ -553,6 +560,7 @@ pub fn getCoreInfo(self: *const ZAPI, core: ?*Core, info: *CoreInfo) void {
     self.vsapi.getCoreInfo.?(core, info);
 }
 /// Returns extended information about the VapourSynth core (API 4.2).
+/// Requires a core supporting API 4.2+ (`ZAPI.Plugin(.v4_2)` / `.v4_3` or a runtime `getAPIVersion()` check).
 pub fn getCoreInfo2(self: *const ZAPI, core: ?*Core, info: *CoreInfo2) void {
     self.vsapi.getCoreInfo2.?(core, info);
 }
@@ -635,7 +643,8 @@ pub fn Plugin(comptime api_version: vs.ApiVersion) type {
 
         /// Validate a VapourSynth argument or return-type specification string for `api_version`.
         /// Returns `null` when valid, or a static error message describing the first violation.
-        /// Mirrors `VSPluginFunction::parseArgString` in VapourSynth `src/core/vscore.cpp`.
+        /// Validates at least what `VSPluginFunction::parseArgString` (`src/core/vscore.cpp`) checks,
+        /// plus rejects duplicate argument names (up to 64 arguments) and gates `:gpu`/`:all` on `.v4_3`.
         pub fn checkArgString(spec: []const u8, is_return: bool) ?[]const u8 {
             if (is_return and std.mem.eql(u8, spec, "any")) return null;
 

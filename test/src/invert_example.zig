@@ -16,7 +16,6 @@ const InvertData = struct {
     node: *vs.Node,
     vi: *const vs.VideoInfo,
     enabled: bool,
-    path: [][]const u8 = undefined,
 };
 
 fn invertGetFrame(n: c_int, activation_reason: vs.ActivationReason, instance_data: ?*anyopaque, frame_data: ?*?*anyopaque, frame_ctx: ?*vs.FrameContext, core: ?*vs.Core, vsapi: ?*const vs.API) callconv(.c) ?*const vs.Frame {
@@ -115,8 +114,6 @@ fn invertFree(instance_data: ?*anyopaque, core: ?*vs.Core, vsapi: ?*const vs.API
     _ = core;
     const d: *InvertData = @ptrCast(@alignCast(instance_data));
     vsapi.?.freeNode.?(d.node);
-
-    allocator.free(d.path);
     allocator.destroy(d);
 }
 
@@ -156,11 +153,13 @@ fn invertCreate(in: ?*const vs.Map, out: ?*vs.Map, _: ?*anyopaque, core: ?*vs.Co
 
     d.enabled = enabled == 1;
 
-    d.path = map_in.getDataArray("path", allocator).?;
+    // Element slices are borrowed from `map_in` (valid only during `invertCreate`).
+    const path = map_in.getDataArray("path", allocator).?;
+    defer allocator.free(path);
 
-    std.debug.print("path_0: {s}\n", .{d.path[0]});
-    std.debug.print("path_1: {s}\n", .{d.path[1]});
-    std.debug.print("path_2: {s}\n", .{d.path[2]});
+    std.debug.print("path_0: {s}\n", .{path[0]});
+    std.debug.print("path_1: {s}\n", .{path[1]});
+    std.debug.print("path_2: {s}\n", .{path[2]});
 
     const prop = map_in.getData("prop", 0) orelse "empty";
     std.debug.print("prop in: {s}\n", .{prop});

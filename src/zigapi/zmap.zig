@@ -115,8 +115,8 @@ pub fn ZMap(comptime MT: type) type {
                 const func = self.zapi.mapGetFunction(self.map, key, idx, &err);
                 return if (err == .Success) func else null;
             }
-            if (T == []const u8) return self.getData(key, idx);
-            if (T == [:0]const u8) return self.getDataZ(key, idx);
+            if (T == []const u8) return self.getData(key, index);
+            if (T == [:0]const u8) return self.getDataZ(key, index);
 
             return switch (@typeInfo(T)) {
                 .bool => blk: {
@@ -134,8 +134,8 @@ pub fn ZMap(comptime MT: type) type {
                     const val: T = @floatCast(self.zapi.mapGetFloat(self.map, key, idx, &err));
                     break :blk if (err == .Success) val else null;
                 },
-                .@"enum" => |e| blk: {
-                    const raw = self.getAt(e.tag_type, key, index) orelse break :blk null;
+                .@"enum" => blk: {
+                    const raw = self.getAt(i64, key, index) orelse break :blk null;
                     break :blk std.enums.fromInt(T, raw);
                 },
                 else => @compileError("ZMap.getAt: unsupported property type " ++ @typeName(T)),
@@ -230,19 +230,22 @@ pub fn ZMap(comptime MT: type) type {
             return if (err == .Success) arr_ptr.?[0..len] else null;
         }
 
-        pub fn getData(self: *const Self, key: [:0]const u8, index: i32) ?[]const u8 {
+        pub fn getData(self: *const Self, key: [:0]const u8, index: usize) ?[]const u8 {
             var err: vs.MapPropertyError = undefined;
             const len = self.dataSize(key, index) orelse return null;
-            const ptr = self.zapi.mapGetData(self.map, key, index, &err);
+            const ptr = self.zapi.mapGetData(self.map, key, @intCast(index), &err);
             return if (err == .Success) ptr.?[0..len] else null;
         }
 
+        /// Allocates an array of slices for all `ptData` elements under `key`.
+        /// Caller owns the outer slice; each element slice is borrowed from the `VSMap`
+        /// and is valid only while the map lives (copy any strings you keep past `Create`).
         pub fn getDataArray(self: *const Self, key: [:0]const u8, allocator: std.mem.Allocator) ?[][]const u8 {
             const len = self.numElements(key) orelse return null;
             if (len == 0 and self.getType(key) != .Data) return null;
             const arr = allocator.alloc([]const u8, len) catch return null;
             for (0..len) |i| {
-                arr[i] = self.getData(key, @intCast(i)) orelse {
+                arr[i] = self.getData(key, i) orelse {
                     allocator.free(arr);
                     return null;
                 };
@@ -251,10 +254,10 @@ pub fn ZMap(comptime MT: type) type {
         }
 
         /// `getData` with a guaranteed NUL terminator (`vsapi.cpp` backs `ptData` with `std::string::c_str()`).
-        pub fn getDataZ(self: *const Self, key: [:0]const u8, index: i32) ?[:0]const u8 {
+        pub fn getDataZ(self: *const Self, key: [:0]const u8, index: usize) ?[:0]const u8 {
             var err: vs.MapPropertyError = undefined;
             const len = self.dataSize(key, index) orelse return null;
-            const ptr = self.zapi.mapGetData(self.map, key, index, &err);
+            const ptr = self.zapi.mapGetData(self.map, key, @intCast(index), &err);
             return if (err == .Success) ptr.?[0..len :0] else null;
         }
 
@@ -265,9 +268,9 @@ pub fn ZMap(comptime MT: type) type {
         }
 
         /// Byte length of `ptData` element `index`, or `null` on error (returns `0` for empty strings).
-        pub fn dataSize(self: *const Self, key: [:0]const u8, index: i32) ?u32 {
+        pub fn dataSize(self: *const Self, key: [:0]const u8, index: usize) ?u32 {
             var err: vs.MapPropertyError = undefined;
-            const len = self.zapi.mapGetDataSize(self.map, key, index, &err);
+            const len = self.zapi.mapGetDataSize(self.map, key, @intCast(index), &err);
             return if (len < 0 or err != .Success) null else @bitCast(len);
         }
 
@@ -283,16 +286,16 @@ pub fn ZMap(comptime MT: type) type {
             return self.zapi.mapGetType(self.map, key);
         }
 
-        pub fn getDataTypeHint(self: *const Self, key: [:0]const u8, index: i32, err: ?*vs.MapPropertyError) vs.DataTypeHint {
-            return self.zapi.mapGetDataTypeHint(self.map, key, index, err);
+        pub fn getDataTypeHint(self: *const Self, key: [:0]const u8, index: usize, err: ?*vs.MapPropertyError) vs.DataTypeHint {
+            return self.zapi.mapGetDataTypeHint(self.map, key, @intCast(index), err);
         }
 
-        pub fn getFrame(self: *const Self, key: [:0]const u8, index: i32, err: ?*vs.MapPropertyError) ?*const vs.Frame {
-            return self.zapi.mapGetFrame(self.map, key, index, err);
+        pub fn getFrame(self: *const Self, key: [:0]const u8, index: usize, err: ?*vs.MapPropertyError) ?*const vs.Frame {
+            return self.zapi.mapGetFrame(self.map, key, @intCast(index), err);
         }
 
-        pub fn getFunction(self: *const Self, key: [:0]const u8, index: i32, err: ?*vs.MapPropertyError) ?*vs.Function {
-            return self.zapi.mapGetFunction(self.map, key, index, err);
+        pub fn getFunction(self: *const Self, key: [:0]const u8, index: usize, err: ?*vs.MapPropertyError) ?*vs.Function {
+            return self.zapi.mapGetFunction(self.map, key, @intCast(index), err);
         }
 
         pub fn invoke(self: *const Self, plugin: ?*vs.Plugin, name: [:0]const u8) ZAPI.ZMap(*vs.Map) {
