@@ -1,18 +1,36 @@
 //! https://github.com/vapoursynth/vapoursynth/blob/master/include/VapourSynth4.h
 
-const build_options = @import("build_options");
+const vsvk = @import("vsvulkan4.zig");
 
 /// Used to create version numbers.
 pub inline fn makeVersion(major: c_int, minor: c_int) c_int {
-    return (major << @as(c_int, 16)) | minor;
+    return (major << 16) | minor;
 }
+
+/// Supported VapourSynth API 4 versions (pass to `ZAPI.Plugin(.v4_1)` / `ZAPI.Plugin(.v4_3)`).
+pub const ApiVersion = enum(c_int) {
+    v4_0 = makeVersion(4, 0),
+    v4_1 = makeVersion(4, 1),
+    v4_2 = makeVersion(4, 2),
+    v4_3 = makeVersion(4, 3),
+
+    pub const latest: ApiVersion = .v4_3;
+
+    pub fn minor(self: ApiVersion) c_int {
+        return @backingInt(self) & 0xFFFF;
+    }
+
+    pub fn atLeast(self: ApiVersion, min: ApiVersion) bool {
+        return @backingInt(self) >= @backingInt(min);
+    }
+};
 
 /// Major API version.
 pub const VAPOURSYNTH_API_MAJOR: c_int = 4;
-/// Minor API version. It is bumped when new functions are added to API or core behavior is noticeably changed.
-pub const VAPOURSYNTH_API_MINOR: c_int = @backingInt(build_options.vsapi4_minor);
-/// API version. The high 16 bits are VAPOURSYNTH_API_MAJOR, the low 16 bits are VAPOURSYNTH_API_MINOR.
-pub const VAPOURSYNTH_API_VERSION: c_int = makeVersion(VAPOURSYNTH_API_MAJOR, VAPOURSYNTH_API_MINOR);
+/// Latest minor API version supported by these bindings.
+pub const VAPOURSYNTH_API_MINOR: c_int = ApiVersion.latest.minor();
+/// Latest API version. The high 16 bits are VAPOURSYNTH_API_MAJOR, the low 16 bits are VAPOURSYNTH_API_MINOR.
+pub const VAPOURSYNTH_API_VERSION: c_int = @backingInt(ApiVersion.latest);
 /// The number of audio samples in an audio frame. It is a static number to make it possible to calculate which audio frames are needed to retrieve specific samples.
 pub const AUDIO_FRAME_SAMPLES: c_int = 3072;
 /// A frame that can hold audio or video data. Each row of pixels in a frame is guaranteed to have an alignment of at least 32 bytes.
@@ -52,7 +70,7 @@ pub const SampleType = enum(c_int) {
 pub inline fn makeVideoID(color_family: ColorFamily, sample_type: SampleType, bits_per_sample: u32, sub_sampling_w: u32, sub_sampling_h: u32) u32 {
     const cf: u32 = @intCast(@backingInt(color_family));
     const st: u32 = @intCast(@backingInt(sample_type));
-    return @intCast((cf << 28) | (st << 24) | (bits_per_sample << 16) | (sub_sampling_w << 8) | (sub_sampling_h << 0));
+    return (cf << 28) | (st << 24) | (bits_per_sample << 16) | (sub_sampling_w << 8) | sub_sampling_h;
 }
 
 /// The presets suffixed with H and S have floating point sample type. The H and S suffixes stand for half precision and single precision, respectively.
@@ -95,9 +113,20 @@ pub const PresetVideoFormat = enum(u32) {
     YUV422P14 = makeVideoID(.YUV, .Integer, 14, 1, 0),
     YUV444P14 = makeVideoID(.YUV, .Integer, 14, 0, 0),
 
+    YUV410P16 = makeVideoID(.YUV, .Integer, 16, 2, 2),
+    YUV411P16 = makeVideoID(.YUV, .Integer, 16, 2, 0),
+    YUV440P16 = makeVideoID(.YUV, .Integer, 16, 0, 1),
+
     YUV420P16 = makeVideoID(.YUV, .Integer, 16, 1, 1),
     YUV422P16 = makeVideoID(.YUV, .Integer, 16, 1, 0),
     YUV444P16 = makeVideoID(.YUV, .Integer, 16, 0, 0),
+
+    YUV410PH = makeVideoID(.YUV, .Float, 16, 2, 2),
+    YUV410PS = makeVideoID(.YUV, .Float, 32, 2, 2),
+    YUV411PH = makeVideoID(.YUV, .Float, 16, 2, 0),
+    YUV411PS = makeVideoID(.YUV, .Float, 32, 2, 0),
+    YUV440PH = makeVideoID(.YUV, .Float, 16, 0, 1),
+    YUV440PS = makeVideoID(.YUV, .Float, 32, 0, 1),
 
     YUV420PH = makeVideoID(.YUV, .Float, 16, 1, 1),
     YUV420PS = makeVideoID(.YUV, .Float, 32, 1, 1),
@@ -137,6 +166,19 @@ pub const FilterMode = enum(c_int) {
     FrameState = 3,
 };
 
+/// Passed to createVideoFilterEx / createVideoFilterEx2 (added in API 4.3).
+pub const FilterFlags = packed struct(c_int) {
+    /// The filter returns GPU resident frames.
+    gpu_output: bool = false,
+    _padding: u31 = 0,
+};
+
+/// Frame / node residency (added in API 4.3).
+pub const NodeResidency = enum(c_int) {
+    CPU = 0,
+    GPU = 1,
+};
+
 /// Used to indicate the type of a VSFrame or VSNode object.
 pub const MediaType = enum(c_int) {
     Video = 1,
@@ -158,6 +200,39 @@ pub const VideoFormat = extern struct {
     subSamplingH: c_int = 0,
     /// implicit from colorFamily
     numPlanes: c_int = 0,
+
+    pub fn isSame(self: *const VideoFormat, other: *const VideoFormat) bool {
+        return self.colorFamily == other.colorFamily and
+            self.sampleType == other.sampleType and
+            self.bitsPerSample == other.bitsPerSample and
+            self.subSamplingW == other.subSamplingW and
+            self.subSamplingH == other.subSamplingH;
+    }
+
+    pub fn isPreset(self: *const VideoFormat, preset: PresetVideoFormat, core: ?*Core, vsapi: *const API) bool {
+        return vsapi.queryVideoFormatID.?(
+            self.colorFamily,
+            self.sampleType,
+            self.bitsPerSample,
+            self.subSamplingW,
+            self.subSamplingH,
+            core,
+        ) == preset;
+    }
+
+    pub fn areValidDimensions(self: *const VideoFormat, width: c_int, height: c_int) bool {
+        const sw = @as(c_int, 1) << @intCast(self.subSamplingW);
+        const sh = @as(c_int, 1) << @intCast(self.subSamplingH);
+        return @mod(width, sw) == 0 and @mod(height, sh) == 0;
+    }
+
+    pub fn planeWidth(self: *const VideoFormat, width: c_int, plane: c_int) c_int {
+        return if (plane > 0) width >> @intCast(self.subSamplingW) else width;
+    }
+
+    pub fn planeHeight(self: *const VideoFormat, height: c_int, plane: c_int) c_int {
+        return if (plane > 0) height >> @intCast(self.subSamplingH) else height;
+    }
 };
 
 /// Audio channel positions as an enum. Mirrors the FFmpeg audio channel constants in older api versions. See the header for all available values.
@@ -200,6 +275,12 @@ pub const AudioFormat = extern struct {
     numChannels: c_int = 0,
     /// A bitmask representing the channels present using the constants in 1 left shifted by the constants in VSAudioChannels.
     channelLayout: u64 = 0,
+
+    pub fn isSame(self: *const AudioFormat, other: *const AudioFormat) bool {
+        return self.bitsPerSample == other.bitsPerSample and
+            self.sampleType == other.sampleType and
+            self.channelLayout == other.channelLayout;
+    }
 };
 
 /// Types of properties that can be stored in a VSMap.
@@ -244,6 +325,17 @@ pub const CoreInfo = extern struct {
     usedFramebufferSize: i64 = 0,
 };
 
+/// Extended core information returned by getCoreInfo2 (added in API 4.2).
+pub const CoreInfo2 = extern struct {
+    versionString: [*:0]const u8 = "",
+    coreVersion: c_int = 0,
+    apiVersion: c_int = 0,
+    creationFlags: CoreCreationFlags = .{},
+    numThreads: c_int = 0,
+    maxFramebufferSize: i64 = 0,
+    usedFramebufferSize: i64 = 0,
+};
+
 /// Contains information about a clip.
 pub const VideoInfo = extern struct {
     /// Format of the clip. Will have colorFamily set to cfUndefined if the format can vary.
@@ -258,6 +350,14 @@ pub const VideoInfo = extern struct {
     height: c_int = 0,
     /// Length of the clip.
     numFrames: c_int = 0,
+
+    pub fn isConstant(self: *const VideoInfo) bool {
+        return self.height > 0 and self.width > 0 and self.format.colorFamily != .Undefined;
+    }
+
+    pub fn isSame(self: *const VideoInfo, other: *const VideoInfo) bool {
+        return self.height == other.height and self.width == other.width and self.format.isSame(&other.format);
+    }
 };
 
 /// Contains information about a clip.
@@ -269,6 +369,10 @@ pub const AudioInfo = extern struct {
     numSamples: i64 = 0,
     /// the total number of audio frames needed to hold numSamples, implicit from numSamples when calling createAudioFilter
     numFrames: c_int = 0,
+
+    pub fn isSame(self: *const AudioInfo, other: *const AudioInfo) bool {
+        return self.sampleRate == other.sampleRate and self.format.isSame(&other.format);
+    }
 };
 
 /// See FilterGetFrame.
@@ -319,24 +423,17 @@ pub const DataTypeHint = enum(c_int) {
 };
 
 /// Describes the upstream frame request pattern of a filter.
-pub const RequestPattern = if (VAPOURSYNTH_API_MINOR >= 1)
-    enum(c_int) {
-        /// Anything goes. Note that filters that may be requesting beyond the end of a VSNode length in frames (repeating the last frame) should use rpGeneral and not any of the other modes.
-        General = 0,
-        /// Will only request an input frame at most once if all output frames are requested exactly one time. This includes filters such as Trim, Reverse, SelectEvery.
-        NoFrameReuse = 1,
-        /// Only requests frame N to output frame N. The main difference to rpNoFrameReuse is that the requested frame is always fixed and known ahead of time.
-        /// Filter examples Lut, Expr (conditionally, see rpGeneral note) and similar.
-        StrictSpatial = 2,
-        /// Added in API 4.1 (vapoursynth-r66), This modes is basically identical rpNoFrameReuse except that it hints the last frame may be requested multiple times
-        FrameReuseLastOnly = 3,
-    }
-else
-    enum(c_int) {
-        General = 0,
-        NoFrameReuse = 1,
-        StrictSpatial = 2,
-    };
+pub const RequestPattern = enum(c_int) {
+    /// Anything goes. Note that filters that may be requesting beyond the end of a VSNode length in frames (repeating the last frame) should use rpGeneral and not any of the other modes.
+    General = 0,
+    /// Will only request an input frame at most once if all output frames are requested exactly one time. This includes filters such as Trim, Reverse, SelectEvery.
+    NoFrameReuse = 1,
+    /// Only requests frame N to output frame N. The main difference to rpNoFrameReuse is that the requested frame is always fixed and known ahead of time.
+    /// Filter examples Lut, Expr (conditionally, see rpGeneral note) and similar.
+    StrictSpatial = 2,
+    /// Added in API 4.1 (vapoursynth-r66). Identical to NoFrameReuse except that it hints the last frame may be requested multiple times.
+    FrameReuseLastOnly = 3,
+};
 
 /// Describes how the output of a node is cached.
 pub const CacheMode = enum(c_int) {
@@ -356,8 +453,6 @@ pub const GetVapourSynthAPI = ?*const fn (c_int) callconv(.c) ?*const API;
 /// and createAudioFilter() or createVideoFilter() should be called. This is where the filter should perform any other initialisation it requires.
 /// If for some reason you cannot create the filter, you have to free any created node references using freeNode(), call mapSetError() on out, and return.
 pub const PublicFunction = ?*const fn (?*const Map, ?*Map, userData: ?*anyopaque, ?*Core, *const API) callconv(.c) void;
-/// Same as PublicFunction type, required to use registerFunction in separate zig file without dependency loop error.
-pub const PublicFunction2 = ?*const fn (?*const Map, ?*Map, userData: ?*anyopaque, ?*Core, *const API) callconv(.c) void;
 /// A plugin’s entry point. It must be called VapourSynthPluginInit2. This function is called after the core loads the shared library. Its purpose is to configure the plugin and to register the filters the plugin wants to export.
 pub const InitPlugin = ?*const fn (?*Plugin, *const PLUGINAPI) callconv(.c) void;
 pub const FreeFunctionData = ?*const fn (?*anyopaque) callconv(.c) void;
@@ -380,7 +475,7 @@ pub const PLUGINAPI = extern struct {
     /// Used to provide information about a plugin when loaded. Must be called exactly once from the VapourSynthPluginInit2 entry point. It is recommended to use the makeVersion fn when providing the pluginVersion.
     configPlugin: ?*const fn (identifier: [*:0]const u8, pluginNamespace: [*:0]const u8, name: [*:0]const u8, pluginVersion: c_int, apiVersion: c_int, flag: c_int, ?*Plugin) callconv(.c) c_int,
     /// Function that registers a filter exported by the plugin. A plugin can export any number of filters. This function may only be called during the plugin loading phase unless the pcModifiable flag was set by configPlugin.
-    registerFunction: ?*const fn (name: [*:0]const u8, args: [*:0]const u8, returnType: [*:0]const u8, argsFunc: PublicFunction2, functionData: ?*anyopaque, ?*Plugin) callconv(.c) c_int,
+    registerFunction: ?*const fn (name: [*:0]const u8, args: [*:0]const u8, returnType: [*:0]const u8, argsFunc: PublicFunction, functionData: ?*anyopaque, ?*Plugin) callconv(.c) c_int,
 };
 
 /// Contains information about a VSCore instance.
@@ -551,7 +646,7 @@ pub const API = extern struct {
     /// Returns the size in bytes of a property of type ptData (see VSPropertyType), or 0 in case of error. The terminating NULL byte added by mapSetData() is not counted.
     mapGetDataTypeHint: ?*const fn (?*const Map, key: [*:0]const u8, index: c_int, ?*MapPropertyError) callconv(.c) DataTypeHint,
     /// Sets binary data to the specified key in a map. Multiple values can be associated with one key, but they must all be the same type.
-    mapSetData: ?*const fn (?*Map, key: [*:0]const u8, data: [*:0]const u8, size: c_int, DataTypeHint, MapAppendMode) callconv(.c) c_int,
+    mapSetData: ?*const fn (?*Map, key: [*:0]const u8, data: [*]const u8, size: c_int, DataTypeHint, MapAppendMode) callconv(.c) c_int,
     /// Retrieves a node from a map. Returns a pointer to the node on success, or NULL in case of error.
     /// This function increases the node’s reference count, so freeNode() must be used when the node is no longer needed.
     mapGetNode: ?*const fn (?*const Map, key: [*:0]const u8, index: c_int, ?*MapPropertyError) callconv(.c) ?*Node,
@@ -636,6 +731,21 @@ pub const API = extern struct {
     setCoreNodeTiming: ?*const fn (?*Core, enable: c_int) callconv(.c) void,
     getNodeProcessingTime: ?*const fn (?*Node, reset: c_int) callconv(.c) i64,
     getFreedNodeProcessingTime: ?*const fn (?*Core, reset: c_int) callconv(.c) i64,
+
+    // Added in API 4.2
+    getCoreInfo2: ?*const fn (?*Core, *CoreInfo2) callconv(.c) void,
+
+    // Added in API 4.3
+    /// Same as createVideoFilter plus FilterFlags; unknown flags are an error.
+    createVideoFilterEx: ?*const fn (out: ?*Map, name: [*:0]const u8, vi: *const VideoInfo, FilterGetFrame, FilterFree, FilterMode, FilterFlags, ?[*]const FilterDependency, numDeps: c_int, instanceData: ?*anyopaque, ?*Core) callconv(.c) void,
+    /// Same as createVideoFilter2 plus FilterFlags; unknown flags return NULL.
+    createVideoFilterEx2: ?*const fn (name: [*:0]const u8, vi: *const VideoInfo, FilterGetFrame, FilterFree, FilterMode, FilterFlags, ?[*]const FilterDependency, numDeps: c_int, instanceData: ?*anyopaque, ?*Core) callconv(.c) ?*Node,
+    /// Returns the core's Vulkan GPU API table (never NULL; versioned by core API).
+    getVulkanAPI: ?*const fn () callconv(.c) *const vsvk.API,
+    /// Returns NodeResidency; .GPU when the node was created with gpu_output flag.
+    getNodeResidency: ?*const fn (?*Node) callconv(.c) NodeResidency,
+    /// Returns NodeResidency for a frame.
+    getFrameResidency: ?*const fn (?*const Frame) callconv(.c) NodeResidency,
 };
 
 pub extern fn getVapourSynthAPI(version: c_int) ?*const API;

@@ -6,140 +6,269 @@ const vs = module.vapoursynth4;
 const vsc = module.vsconstants;
 const ZAPI = @import("ZAPI.zig");
 
+/// Reserved VapourSynth frame properties, pairing each property's C key name with its Zig type.
+pub const ReservedProp = enum {
+    ChromaLocation,
+    Range,
+    ColorRange,
+    FieldBased,
+    Matrix,
+    Primaries,
+    Transfer,
+    DurationNum,
+    DurationDen,
+    Combed,
+    Field,
+    PictType,
+    SARNum,
+    SARDen,
+    SceneChangeNext,
+    SceneChangePrev,
+
+    pub fn key(comptime self: ReservedProp) [:0]const u8 {
+        return "_" ++ @tagName(self);
+    }
+
+    pub fn ValueType(comptime self: ReservedProp) type {
+        return switch (self) {
+            .ChromaLocation => vsc.ChromaLocation,
+            .Range => vsc.Range,
+            .ColorRange => vsc.ColorRange,
+            .FieldBased => vsc.FieldBased,
+            .Matrix => vsc.MatrixCoefficient,
+            .Primaries => vsc.ColorPrimaries,
+            .Transfer => vsc.TransferCharacteristics,
+            .DurationNum, .DurationDen, .Field, .SARNum, .SARDen => i64,
+            .Combed, .SceneChangeNext, .SceneChangePrev => bool,
+            .PictType => [:0]const u8,
+        };
+    }
+};
+
 pub fn ZMap(comptime MT: type) type {
+    const PtrT = switch (@typeInfo(MT)) {
+        .optional => |opt| opt.child,
+        else => MT,
+    };
+    comptime {
+        const info = @typeInfo(PtrT);
+        if (info != .pointer or info.pointer.size != .one or info.pointer.child != vs.Map) {
+            @compileError("ZMap expects *Map, *const Map, ?*Map, or ?*const Map, got " ++ @typeName(MT));
+        }
+    }
+    const is_const = @typeInfo(PtrT).pointer.attrs.@"const";
+
     return struct {
         const Self = @This();
         map: MT,
         zapi: *const ZAPI,
         print_buf: ?[]u8 = null,
 
-        pub fn init(map: MT, zapi: *const ZAPI) Self {
-            return Self{ .map = map, .zapi = zapi };
+        inline fn assertWritable() void {
+            if (comptime is_const) {
+                @compileError("ZMap: cannot mutate a read-only " ++ @typeName(MT));
+            }
         }
 
-        /// initialize ZMap with buffer for setError2
-        pub fn init2(map: MT, zapi: *const ZAPI, print_buf: []u8) Self {
-            return Self{ .map = map, .zapi = zapi, .print_buf = print_buf };
+        pub fn init(map: MT, zapi: *const ZAPI) Self {
+            return .{ .map = map, .zapi = zapi };
+        }
+
+        /// Initialize ZMap with a scratch buffer for formatted `setErrorFmt`.
+        pub fn initWithBuf(map: MT, zapi: *const ZAPI, print_buf: []u8) Self {
+            return .{ .map = map, .zapi = zapi, .print_buf = print_buf };
         }
 
         pub fn free(self: *const Self) void {
+            assertWritable();
             self.zapi.freeMap(self.map);
         }
 
-        pub fn getNode(self: *const Self, comptime key: [:0]const u8) ?*vs.Node {
-            var err: vs.MapPropertyError = undefined;
-            const node = self.zapi.mapGetNode(self.map, key, 0, &err);
-            return if (err == .Success) node else null;
+        // ------ Comptime-typed getters & setters ------ //
+
+        /// Retrieve element 0 of `key` as `T`, returning `null` if missing, wrong type, or out of enum range.
+        /// Supports `bool`, integers (saturated via `lossyCastInt`), floats, enums, `*vs.Node`,
+        /// `*const vs.Frame`, `*vs.Function`, `[]const u8`, `[:0]const u8`, `[]const i64`, `[]const f64`.
+        pub fn get(self: *const Self, comptime T: type, key: [:0]const u8) ?T {
+            return switch (T) {
+                []const i64 => self.getIntArray(key),
+                []const f64 => self.getFloatArray(key),
+                else => self.getAt(T, key, 0),
+            };
         }
 
-        pub fn getNodeVi(self: *const Self, comptime key: [:0]const u8) ?struct { *vs.Node, *const vs.VideoInfo } {
-            var err: vs.MapPropertyError = undefined;
-            const node = self.zapi.mapGetNode(self.map, key, 0, &err);
-            if (err != .Success) return null;
-            return .{ node.?, self.zapi.getVideoInfo(node) };
+        /// Retrieve element `index` of `key` as `T`, returning `null` on error or invalid enum value.
+        pub fn getAt(self: *const Self, comptime T: type, key: [:0]const u8, index: usize) ?T {
+            const idx: i32 = @intCast(index);
+            if (T == *vs.Node) {
+                var err: vs.MapPropertyError = undefined;
+                const node = self.zapi.mapGetNode(self.map, key, idx, &err);
+                return if (err == .Success) node else null;
+            }
+            if (T == *const vs.Frame) {
+                var err: vs.MapPropertyError = undefined;
+                const frame = self.zapi.mapGetFrame(self.map, key, idx, &err);
+                return if (err == .Success) frame else null;
+            }
+            if (T == *vs.Function) {
+                var err: vs.MapPropertyError = undefined;
+                const func = self.zapi.mapGetFunction(self.map, key, idx, &err);
+                return if (err == .Success) func else null;
+            }
+            if (T == []const u8) return self.getData(key, idx);
+            if (T == [:0]const u8) return self.getDataZ(key, idx);
+
+            return switch (@typeInfo(T)) {
+                .bool => blk: {
+                    var err: vs.MapPropertyError = undefined;
+                    const val = self.zapi.mapGetInt(self.map, key, idx, &err) != 0;
+                    break :blk if (err == .Success) val else null;
+                },
+                .int => blk: {
+                    var err: vs.MapPropertyError = undefined;
+                    const val = lossyCastInt(T, self.zapi.mapGetInt(self.map, key, idx, &err));
+                    break :blk if (err == .Success) val else null;
+                },
+                .float => blk: {
+                    var err: vs.MapPropertyError = undefined;
+                    const val: T = @floatCast(self.zapi.mapGetFloat(self.map, key, idx, &err));
+                    break :blk if (err == .Success) val else null;
+                },
+                .@"enum" => |e| blk: {
+                    const raw = self.getAt(e.tag_type, key, index) orelse break :blk null;
+                    break :blk std.enums.fromInt(T, raw);
+                },
+                else => @compileError("ZMap.getAt: unsupported property type " ++ @typeName(T)),
+            };
         }
 
-        pub fn getNodeVi2(self: *const Self, comptime key: [:0]const u8) ?struct { node: *vs.Node, vi: *const vs.VideoInfo } {
-            var err: vs.MapPropertyError = undefined;
-            const node = self.zapi.mapGetNode(self.map, key, 0, &err);
-            if (err != .Success) return null;
-            const vi = self.zapi.getVideoInfo(node);
-            return .{ .node = node.?, .vi = vi };
+        /// Store `value` under `key` by dispatching on `@TypeOf(value)`.
+        /// Supports `bool`, integers, floats, enums, byte/string slices, `[]const i64`, `[]const f64`,
+        /// `?*vs.Node`, `?*const vs.Frame`, and `?*vs.Function`.
+        pub fn set(self: *const Self, key: [:0]const u8, value: anytype, mode: vs.MapAppendMode) void {
+            assertWritable();
+            const T = @TypeOf(value);
+            if (T == []const i64) {
+                self.setIntArray(key, value);
+                return;
+            }
+            if (T == []const f64) {
+                self.setFloatArray(key, value);
+                return;
+            }
+            if (T == []const u8 or T == [:0]const u8) {
+                self.setData(key, value, .Utf8, mode);
+                return;
+            }
+            if (T == *vs.Node or T == ?*vs.Node) {
+                _ = self.setNode(key, value, mode);
+                return;
+            }
+            if (T == *vs.Frame or T == *const vs.Frame or T == ?*vs.Frame or T == ?*const vs.Frame) {
+                _ = self.setFrame(key, value, mode);
+                return;
+            }
+            if (T == *vs.Function or T == ?*vs.Function) {
+                _ = self.setFunction(key, value, mode);
+                return;
+            }
+            switch (@typeInfo(T)) {
+                .bool => self.setInt(key, @intFromBool(value), mode),
+                .int, .comptime_int => self.setInt(key, @intCast(value), mode),
+                .float, .comptime_float => self.setFloat(key, @floatCast(value), mode),
+                .@"enum" => self.setInt(key, @backingInt(value), mode),
+                .pointer => |p| {
+                    if (p.size == .one and @typeInfo(p.child) == .array and @typeInfo(p.child).array.child == u8) {
+                        self.setData(key, value, .Utf8, mode);
+                    } else {
+                        @compileError("ZMap.set: unsupported pointer type " ++ @typeName(T));
+                    }
+                },
+                else => @compileError("ZMap.set: unsupported property type " ++ @typeName(T)),
+            }
         }
 
-        pub fn getValue(self: *const Self, comptime T: type, comptime key: [:0]const u8) ?T {
-            return if (@typeInfo(T) == .int) self.getInt(T, key) else self.getFloat(T, key);
+        /// Typed getter for a reserved VapourSynth frame property.
+        pub fn getReservedProp(self: *const Self, comptime prop: ReservedProp) ?prop.ValueType() {
+            return self.get(prop.ValueType(), comptime prop.key());
         }
 
-        pub fn getValue2(self: *const Self, comptime T: type, comptime key: [:0]const u8, index: usize) ?T {
-            return if (@typeInfo(T) == .int) self.getInt2(T, key, index) else self.getFloat2(T, key, index);
+        /// Typed setter for a reserved VapourSynth frame property (`.Replace` mode).
+        pub fn setReservedProp(self: *const Self, comptime prop: ReservedProp, value: prop.ValueType()) void {
+            self.set(comptime prop.key(), value, .Replace);
         }
 
-        pub fn getInt(self: *const Self, comptime T: type, comptime key: [:0]const u8) ?T {
-            var err: vs.MapPropertyError = undefined;
-            const val: T = lossyCastInt(T, self.zapi.mapGetInt(self.map, key, 0, &err));
-            return if (err == .Success) val else null;
+        /// Removes a reserved VapourSynth frame property from the map.
+        pub fn deleteReservedProp(self: *const Self, comptime prop: ReservedProp) void {
+            self.deleteKey(comptime prop.key());
         }
 
-        pub fn getInt2(self: *const Self, comptime T: type, comptime key: [:0]const u8, index: usize) ?T {
-            var err: vs.MapPropertyError = undefined;
-            const val: T = lossyCastInt(T, self.zapi.mapGetInt(self.map, key, @intCast(index), &err));
-            return if (err == .Success) val else null;
+        // ------ Node, array, data & metadata helpers ------ //
+
+        pub fn getNode(self: *const Self, key: [:0]const u8) ?*vs.Node {
+            return self.getAt(*vs.Node, key, 0);
         }
 
-        pub fn getFloat(self: *const Self, comptime T: type, comptime key: [:0]const u8) ?T {
-            var err: vs.MapPropertyError = undefined;
-            const val: T = @floatCast(self.zapi.mapGetFloat(self.map, key, 0, &err));
-            return if (err == .Success) val else null;
+        pub fn getNodeVi(self: *const Self, key: [:0]const u8) ?struct { *vs.Node, *const vs.VideoInfo } {
+            const node = self.getNode(key) orelse return null;
+            return .{ node, self.zapi.getVideoInfo(node) };
         }
 
-        pub fn getFloat2(self: *const Self, comptime T: type, comptime key: [:0]const u8, index: usize) ?T {
-            var err: vs.MapPropertyError = undefined;
-            const val: T = @floatCast(self.zapi.mapGetFloat(self.map, key, @intCast(index), &err));
-            return if (err == .Success) val else null;
-        }
-
-        pub fn getBool(self: *const Self, comptime key: [:0]const u8) ?bool {
-            var err: vs.MapPropertyError = undefined;
-            const val = self.zapi.mapGetInt(self.map, key, 0, &err) != 0;
-            return if (err == .Success) val else null;
-        }
-
-        pub fn getBool2(self: *const Self, comptime key: [:0]const u8, index: usize) ?bool {
-            var err: vs.MapPropertyError = undefined;
-            const val = self.zapi.mapGetInt(self.map, key, @intCast(index), &err) != 0;
-            return if (err == .Success) val else null;
-        }
-
-        pub fn getIntArray(self: *const Self, comptime key: [:0]const u8) ?[]const i64 {
-            const len: u32 = self.numElements(key) orelse return null;
+        pub fn getIntArray(self: *const Self, key: [:0]const u8) ?[]const i64 {
+            const len = self.numElements(key) orelse return null;
+            if (len == 0) return if (self.getType(key) == .Int) &.{} else null;
             var err: vs.MapPropertyError = undefined;
             const arr_ptr = self.zapi.mapGetIntArray(self.map, key, &err);
             return if (err == .Success) arr_ptr.?[0..len] else null;
         }
 
-        pub fn getFloatArray(self: *const Self, comptime key: [:0]const u8) ?[]const f64 {
-            const len: u32 = self.numElements(key) orelse return null;
+        pub fn getFloatArray(self: *const Self, key: [:0]const u8) ?[]const f64 {
+            const len = self.numElements(key) orelse return null;
+            if (len == 0) return if (self.getType(key) == .Float) &.{} else null;
             var err: vs.MapPropertyError = undefined;
             const arr_ptr = self.zapi.mapGetFloatArray(self.map, key, &err);
             return if (err == .Success) arr_ptr.?[0..len] else null;
         }
 
-        pub fn getData(self: *const Self, comptime key: [:0]const u8, index: i32) ?[]const u8 {
+        pub fn getData(self: *const Self, key: [:0]const u8, index: i32) ?[]const u8 {
             var err: vs.MapPropertyError = undefined;
-            const len: u32 = self.dataSize(key, index) orelse return null;
+            const len = self.dataSize(key, index) orelse return null;
             const ptr = self.zapi.mapGetData(self.map, key, index, &err);
             return if (err == .Success) ptr.?[0..len] else null;
         }
 
-        pub fn getDataArray(self: *const Self, comptime key: [:0]const u8, allocator: std.mem.Allocator) ?[][]const u8 {
-            const len: u32 = self.numElements(key) orelse return null;
+        pub fn getDataArray(self: *const Self, key: [:0]const u8, allocator: std.mem.Allocator) ?[][]const u8 {
+            const len = self.numElements(key) orelse return null;
+            if (len == 0 and self.getType(key) != .Data) return null;
             const arr = allocator.alloc([]const u8, len) catch return null;
-
             for (0..len) |i| {
-                arr[i] = self.getData(key, @intCast(i)).?;
+                arr[i] = self.getData(key, @intCast(i)) orelse {
+                    allocator.free(arr);
+                    return null;
+                };
             }
-
             return arr;
         }
 
-        /// getData with null terminator
-        pub fn getDataZ(self: *const Self, comptime key: [:0]const u8, index: i32) ?[:0]const u8 {
+        /// `getData` with a guaranteed NUL terminator (`vsapi.cpp` backs `ptData` with `std::string::c_str()`).
+        pub fn getDataZ(self: *const Self, key: [:0]const u8, index: i32) ?[:0]const u8 {
             var err: vs.MapPropertyError = undefined;
-            const len: u32 = self.dataSize(key, index) orelse return null;
+            const len = self.dataSize(key, index) orelse return null;
             const ptr = self.zapi.mapGetData(self.map, key, index, &err);
             return if (err == .Success) ptr.?[0..len :0] else null;
         }
 
-        pub fn numElements(self: *const Self, comptime key: [:0]const u8) ?u32 {
+        /// Number of elements for `key`, or `null` if `key` is unset (returns `0` for empty typed arrays).
+        pub fn numElements(self: *const Self, key: [:0]const u8) ?u32 {
             const ne = self.zapi.mapNumElements(self.map, key);
-            return if (ne < 1) null else @as(u32, @bitCast(ne));
+            return if (ne < 0) null else @bitCast(ne);
         }
 
-        pub fn dataSize(self: *const Self, comptime key: [:0]const u8, index: i32) ?u32 {
+        /// Byte length of `ptData` element `index`, or `null` on error (returns `0` for empty strings).
+        pub fn dataSize(self: *const Self, key: [:0]const u8, index: i32) ?u32 {
             var err: vs.MapPropertyError = undefined;
             const len = self.zapi.mapGetDataSize(self.map, key, index, &err);
-            return if (len < 1 or err != .Success) null else @as(u32, @bitCast(len));
+            return if (len < 0 or err != .Success) null else @bitCast(len);
         }
 
         pub fn numKeys(self: *const Self) i32 {
@@ -170,236 +299,115 @@ pub fn ZMap(comptime MT: type) type {
             const ret = self.zapi.invoke(plugin, name, self.map);
             return self.zapi.initZMap(ret.?);
         }
-        // ------ Reserved Frame Properties ------ //
 
-        pub fn getChromaLocation(self: *const Self) ?vsc.ChromaLocation {
-            const value: i32 = self.getInt(i32, "_ChromaLocation") orelse return null;
-            return std.enums.fromInt(vsc.ChromaLocation, value);
-        }
-
-        pub fn getRange(self: *const Self) ?vsc.Range {
-            const value: i32 = self.getInt(i32, "_Range") orelse return null;
-            return std.enums.fromInt(vsc.Range, value);
-        }
-
-        /// Deprecated, use `getRange` instead.
-        pub fn getColorRange(self: *const Self) ?vsc.ColorRange {
-            const value: i32 = self.getInt(i32, "_ColorRange") orelse return null;
-            return std.enums.fromInt(vsc.ColorRange, value);
-        }
-
-        pub fn getFieldBased(self: *const Self) ?vsc.FieldBased {
-            const value: i32 = self.getInt(i32, "_FieldBased") orelse return null;
-            return std.enums.fromInt(vsc.FieldBased, value);
-        }
-
-        pub fn getMatrix(self: *const Self) vsc.MatrixCoefficient {
-            const value: i32 = self.getInt(i32, "_Matrix") orelse return .UNSPECIFIED;
-            return std.enums.fromInt(vsc.MatrixCoefficient, value) orelse .UNSPECIFIED;
-        }
-
-        pub fn getPrimaries(self: *const Self) vsc.ColorPrimaries {
-            const value: i32 = self.getInt(i32, "_Primaries") orelse return .UNSPECIFIED;
-            return std.enums.fromInt(vsc.ColorPrimaries, value) orelse .UNSPECIFIED;
-        }
-
-        pub fn getTransfer(self: *const Self) vsc.TransferCharacteristics {
-            const value: i32 = self.getInt(i32, "_Transfer") orelse return .UNSPECIFIED;
-            return std.enums.fromInt(vsc.TransferCharacteristics, value) orelse .UNSPECIFIED;
-        }
-
-        pub fn getDurationNum(self: *const Self) ?i64 {
-            return self.getInt(i64, "_DurationNum");
-        }
-
-        pub fn getDurationDen(self: *const Self) ?i64 {
-            return self.getInt(i64, "_DurationDen");
-        }
-
-        pub fn getCombed(self: *const Self) ?bool {
-            return self.getBool("_Combed");
-        }
-
-        pub fn getField(self: *const Self) ?i64 {
-            return self.getInt(i64, "_Field");
-        }
-
-        pub fn getPictType(self: *const Self) ?[:0]const u8 {
-            return self.getDataZ("_PictType", 0);
-        }
-
-        pub fn getSARNum(self: *const Self) ?i64 {
-            return self.getInt(i64, "_SARNum");
-        }
-
-        pub fn getSARDen(self: *const Self) ?i64 {
-            return self.getInt(i64, "_SARDen");
-        }
-
-        pub fn getSceneChangeNext(self: *const Self) ?bool {
-            return self.getBool("_SceneChangeNext");
-        }
-
-        pub fn getSceneChangePrev(self: *const Self) ?bool {
-            return self.getBool("_SceneChangePrev");
-        }
-
-        //----------------------------------------------------------------------------------------------------------------------------------------------------
+        // ------ Mutating operations ------ //
 
         pub fn clear(self: *const Self) void {
+            assertWritable();
             self.zapi.clearMap(self.map);
         }
 
         pub fn setInt(self: *const Self, key: [:0]const u8, n: i64, mode: vs.MapAppendMode) void {
+            assertWritable();
             _ = self.zapi.mapSetInt(self.map, key, n, mode);
         }
 
         pub fn setFloat(self: *const Self, key: [:0]const u8, n: f64, mode: vs.MapAppendMode) void {
+            assertWritable();
             _ = self.zapi.mapSetFloat(self.map, key, n, mode);
         }
 
-        pub fn setIntArray(self: *const Self, comptime key: [:0]const u8, arr: []const i64) void {
+        pub fn setIntArray(self: *const Self, key: [:0]const u8, arr: []const i64) void {
+            assertWritable();
             _ = self.zapi.mapSetIntArray(self.map, key, arr);
         }
 
-        pub fn setFloatArray(self: *const Self, comptime key: [:0]const u8, arr: []const f64) void {
+        pub fn setFloatArray(self: *const Self, key: [:0]const u8, arr: []const f64) void {
+            assertWritable();
             _ = self.zapi.mapSetFloatArray(self.map, key, arr);
         }
 
-        pub fn setData(self: *const Self, comptime key: [:0]const u8, data: [:0]const u8, dth: vs.DataTypeHint, mode: vs.MapAppendMode) void {
+        pub fn setData(self: *const Self, key: [:0]const u8, data: []const u8, dth: vs.DataTypeHint, mode: vs.MapAppendMode) void {
+            assertWritable();
             _ = self.zapi.mapSetData(self.map, key, data, dth, mode);
         }
 
         pub fn setError(self: *const Self, err_msg: [:0]const u8) void {
+            assertWritable();
             self.zapi.mapSetError(self.map, err_msg);
         }
 
-        /// Formatted setError, requires ZMap.print_buf to be set during initialization.
-        pub fn setError2(self: *const Self, comptime fmt: [:0]const u8, args: anytype) void {
-            if (self.print_buf) |buf| {
-                if (fmt.len + 2 > buf.len) {
-                    @panic("ZMap.setError2: print_buf is too small for the formatted message.");
-                }
-
-                const msg = std.mem.printSentinel(buf, fmt, args, 0) catch fmt;
-                self.zapi.mapSetError(self.map, msg);
-            } else {
-                @panic("ZMap.setError2: print_buf is null, use zapi.initZMap2 to initialize ZMap with a buffer.");
+        /// Formatted `setError`, truncating cleanly into `print_buf` (set via `initWithBuf`/`initZMapWithBuf`).
+        pub fn setErrorFmt(self: *const Self, comptime fmt: []const u8, args: anytype) void {
+            assertWritable();
+            const buf = self.print_buf orelse @panic("ZMap.setErrorFmt: print_buf is null, use zapi.initZMapWithBuf to initialize ZMap with a buffer.");
+            std.debug.assert(buf.len > 0);
+            if (buf.len == 1) {
+                buf[0] = 0;
+                self.zapi.mapSetError(self.map, buf[0..0 :0]);
+                return;
             }
+            var w: std.Io.Writer = .fixed(buf[0 .. buf.len - 1]);
+            w.print(fmt, args) catch {};
+            buf[w.end] = 0;
+            self.zapi.mapSetError(self.map, buf[0..w.end :0]);
         }
 
         pub fn deleteKey(self: *const Self, key: [:0]const u8) void {
+            assertWritable();
             _ = self.zapi.mapDeleteKey(self.map, key);
         }
 
         pub fn setEmpty(self: *const Self, key: [:0]const u8, pt: vs.PropertyType) i32 {
+            assertWritable();
             return self.zapi.mapSetEmpty(self.map, key, pt);
         }
 
         pub fn setNode(self: *const Self, key: [:0]const u8, node: ?*vs.Node, mode: vs.MapAppendMode) i32 {
+            assertWritable();
             return self.zapi.mapSetNode(self.map, key, node, mode);
         }
 
         pub fn consumeNode(self: *const Self, key: [:0]const u8, node: ?*vs.Node, mode: vs.MapAppendMode) i32 {
+            assertWritable();
             return self.zapi.mapConsumeNode(self.map, key, node, mode);
         }
 
-        pub fn setFrame(self: *const Self, key: [:0]const u8, frame: ?*vs.Frame, mode: vs.MapAppendMode) i32 {
+        pub fn setFrame(self: *const Self, key: [:0]const u8, frame: ?*const vs.Frame, mode: vs.MapAppendMode) i32 {
+            assertWritable();
             return self.zapi.mapSetFrame(self.map, key, frame, mode);
         }
 
-        pub fn consumeFrame(self: *const Self, key: [:0]const u8, frame: ?*vs.Frame, mode: vs.MapAppendMode) i32 {
+        pub fn consumeFrame(self: *const Self, key: [:0]const u8, frame: ?*const vs.Frame, mode: vs.MapAppendMode) i32 {
+            assertWritable();
             return self.zapi.mapConsumeFrame(self.map, key, frame, mode);
         }
 
         pub fn setFunction(self: *const Self, key: [:0]const u8, func: ?*vs.Function, mode: vs.MapAppendMode) i32 {
+            assertWritable();
             return self.zapi.mapSetFunction(self.map, key, func, mode);
         }
 
         pub fn consumeFunction(self: *const Self, key: [:0]const u8, func: ?*vs.Function, mode: vs.MapAppendMode) i32 {
+            assertWritable();
             return self.zapi.mapConsumeFunction(self.map, key, func, mode);
         }
 
-        pub fn setAlpha(self: *const Self, frame: ?*vs.Frame) void {
+        pub fn setAlpha(self: *const Self, frame: ?*const vs.Frame) void {
             _ = self.setFrame("_Alpha", frame, .Replace);
         }
 
-        pub fn consumeAlpha(self: *const Self, frame: ?*vs.Frame) void {
+        pub fn consumeAlpha(self: *const Self, frame: ?*const vs.Frame) void {
             _ = self.consumeFrame("_Alpha", frame, .Replace);
         }
 
-        pub fn setChromaLocation(self: *const Self, n: vsc.ChromaLocation) void {
-            self.setInt("_ChromaLocation", @backingInt(n), .Replace);
-        }
-
-        pub fn setRange(self: *const Self, n: vsc.Range) void {
-            self.setInt("_Range", @backingInt(n), .Replace);
-        }
-
-        /// Deprecated, use `setRange` instead.
-        pub fn setColorRange(self: *const Self, n: vsc.ColorRange) void {
-            self.setInt("_ColorRange", @backingInt(n), .Replace);
-        }
-
-        pub fn setFieldBased(self: *const Self, n: vsc.FieldBased) void {
-            self.setInt("_FieldBased", @backingInt(n), .Replace);
-        }
-
-        pub fn setMatrix(self: *const Self, n: vsc.MatrixCoefficient) void {
-            self.setInt("_Matrix", @backingInt(n), .Replace);
-        }
-
-        pub fn setPrimaries(self: *const Self, n: vsc.ColorPrimaries) void {
-            self.setInt("_Primaries", @backingInt(n), .Replace);
-        }
-
-        pub fn setTransfer(self: *const Self, n: vsc.TransferCharacteristics) void {
-            self.setInt("_Transfer", @backingInt(n), .Replace);
-        }
-
-        pub fn setDurationNum(self: *const Self, n: i64) void {
-            return self.setInt("_DurationNum", n, .Replace);
-        }
-
-        pub fn setDurationDen(self: *const Self, n: i64) void {
-            return self.setInt("_DurationDen", n, .Replace);
-        }
-
-        pub fn setCombed(self: *const Self, n: bool) void {
-            return self.setInt("_Combed", @intFromBool(n), .Replace);
-        }
-
-        pub fn setField(self: *const Self, n: i64) void {
-            return self.setInt("_Field", n, .Replace);
-        }
-
-        pub fn setPictType(self: *const Self, data: [:0]const u8) void {
-            return self.setData("_PictType", data, .Utf8, .Replace);
-        }
-
-        pub fn setSARNum(self: *const Self, n: i64) void {
-            return self.setInt("_SARNum", n, .Replace);
-        }
-
-        pub fn setSARDen(self: *const Self, n: i64) void {
-            return self.setInt("_SARDen", n, .Replace);
-        }
-
-        pub fn setSceneChangeNext(self: *const Self, n: bool) void {
-            return self.setInt("_SceneChangeNext", @intFromBool(n), .Replace);
-        }
-
-        pub fn setSceneChangePrev(self: *const Self, n: bool) void {
-            return self.setInt("_SceneChangePrev", @intFromBool(n), .Replace);
-        }
-
         pub fn setVideoFormat(self: *const Self, key: [:0]const u8, n: vs.PresetVideoFormat, mode: vs.MapAppendMode) void {
-            _ = self.zapi.mapSetInt(self.map, key, @backingInt(n), mode);
+            self.setInt(key, @backingInt(n), mode);
         }
     };
 }
 
-fn lossyCastInt(comptime T: type, value: anytype) T {
+pub fn lossyCastInt(comptime T: type, value: anytype) T {
     if (value >= math.maxInt(T)) {
         return math.maxInt(T);
     } else if (value <= math.minInt(T)) {

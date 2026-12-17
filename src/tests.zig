@@ -25,6 +25,7 @@ const vs = vapoursynth.vapoursynth4;
 const vsc = vapoursynth.vsconstants;
 const vsh = vapoursynth.vshelper;
 const vss = vapoursynth.vsscript4;
+const vsvk = vapoursynth.vsvulkan4;
 const ZAPI = vapoursynth.ZAPI;
 
 // ---------------------------------------------------------------------------
@@ -59,7 +60,8 @@ test "compile-coverage: every non-generic wrapper body analyses" {
     // read-only instantiations reuse the same generic source, so analysing the
     // writable ones once is enough to catch a broken body.
     sum +%= refFns(ZAPI);
-    sum +%= refFns(ZAPI.Plugin);
+    sum +%= refFns(ZAPI.Plugin(.v4_1));
+    sum +%= refFns(ZAPI.Plugin(.v4_3));
     sum +%= refFns(vsh);
     sum +%= refFns(ZAPI.ZMap(*vs.Map));
     sum +%= refFns(ZAPI.ZFrame(*vs.Frame));
@@ -79,7 +81,7 @@ fn touchGenerics() void {
     var ebuf: [16]u8 = undefined;
     _ = zapi.initZMap(wmap);
     _ = zapi.initZMap(rmap);
-    _ = zapi.initZMap2(wmap, &ebuf);
+    _ = zapi.initZMapWithBuf(wmap, &ebuf);
 
     // ZMap: the writable instantiation exercises every generic getter *and*
     // setter; the const instantiation exercises the read-only path.
@@ -98,24 +100,37 @@ fn touchGenerics() void {
     const rf = ZAPI.ZFrame(*const vs.Frame).init(zapi, rframe);
     touchZFrameReads(rf);
 
-    // ZAPI.Plugin.config is generic over its `comptime version`.
+    // ZAPI.Plugin(ver).config and function are generic over comptime params.
     const plugin: *vs.Plugin = undefined;
     const papi: *const vs.PLUGINAPI = undefined;
-    ZAPI.Plugin.config("id", "ns", "name", .{ .major = 1, .minor = 2, .patch = 3 }, plugin, papi);
+    const reg41 = ZAPI.Plugin(.v4_1).init(plugin, papi);
+    reg41.config("id", "ns", "name", .{ .major = 1, .minor = 2, .patch = 3 });
+    reg41.function("TestCpu", "clip:vnode;sigma:float[]:opt:empty;", "clip:vnode;", null);
+    const reg43 = ZAPI.Plugin(.v4_3).init(plugin, papi);
+    reg43.config("id", "ns", "name", .{ .major = 1, .minor = 2, .patch = 3 });
+    reg43.function("TestGpu", "clip:vnode:gpu;sigma:float[]:opt:empty;", "clip:vnode:gpu;", null);
 }
 
 fn touchZMapReads(z: anytype) void {
+    _ = z.get(i32, "k");
+    _ = z.get(bool, "k");
+    _ = z.get(f32, "k");
+    _ = z.get(vsc.MatrixCoefficient, "k");
+    _ = z.get([]const i64, "k");
+    _ = z.get([]const f64, "k");
+    _ = z.get([]const u8, "k");
+    _ = z.get([:0]const u8, "k");
+    _ = z.get(*vs.Node, "k");
+    _ = z.get(*const vs.Frame, "k");
+    _ = z.get(*vs.Function, "k");
+    _ = z.getAt(u8, "k", 1);
+    _ = z.getAt(f64, "k", 1);
+    _ = z.getAt(bool, "k", 1);
+    inline for (comptime std.meta.tags(ZAPI.ReservedProp)) |prop| {
+        _ = z.getReservedProp(prop);
+    }
     _ = z.getNode("k");
     _ = z.getNodeVi("k");
-    _ = z.getNodeVi2("k");
-    _ = z.getValue(i32, "k");
-    _ = z.getValue2(i64, "k", 0);
-    _ = z.getInt(i32, "k");
-    _ = z.getInt2(u8, "k", 1);
-    _ = z.getFloat(f32, "k");
-    _ = z.getFloat2(f64, "k", 1);
-    _ = z.getBool("k");
-    _ = z.getBool2("k", 1);
     _ = z.getIntArray("k");
     _ = z.getFloatArray("k");
     _ = z.getData("k", 0);
@@ -130,41 +145,47 @@ fn touchZMapReads(z: anytype) void {
     _ = z.getDataTypeHint("k", 0, &perr);
     _ = z.getFrame("k", 0, &perr);
     _ = z.getFunction("k", 0, &perr);
-    // reserved frame-property getters (non-generic, but only covered here for
-    // the const-map instantiation)
-    _ = z.getChromaLocation();
-    _ = z.getRange();
-    _ = z.getColorRange();
-    _ = z.getFieldBased();
-    _ = z.getMatrix();
-    _ = z.getPrimaries();
-    _ = z.getTransfer();
-    _ = z.getDurationNum();
-    _ = z.getDurationDen();
-    _ = z.getCombed();
-    _ = z.getField();
-    _ = z.getPictType();
-    _ = z.getSARNum();
-    _ = z.getSARDen();
-    _ = z.getSceneChangeNext();
-    _ = z.getSceneChangePrev();
 }
 
 fn touchZMapWrites(z: anytype) void {
     z.clear();
+    z.set("k", true, .Replace);
+    z.set("k", @as(i32, 1), .Replace);
+    z.set("k", 1.5, .Replace);
+    z.set("k", vsc.MatrixCoefficient.BT709, .Replace);
+    z.set("k", "abc", .Replace);
+    z.set("k", @as([]const i64, &.{ 1, 2 }), .Replace);
+    z.set("k", @as([]const f64, &.{ 1.0, 2.0 }), .Replace);
+    z.setReservedProp(.ChromaLocation, .LEFT);
+    z.setReservedProp(.Range, .LIMITED);
+    z.setReservedProp(.ColorRange, .LIMITED);
+    z.setReservedProp(.FieldBased, .PROGRESSIVE);
+    z.setReservedProp(.Matrix, .BT709);
+    z.setReservedProp(.Primaries, .BT709);
+    z.setReservedProp(.Transfer, .LINEAR);
+    z.setReservedProp(.DurationNum, 1);
+    z.setReservedProp(.DurationDen, 1);
+    z.setReservedProp(.Combed, false);
+    z.setReservedProp(.Field, 1);
+    z.setReservedProp(.PictType, "I");
+    z.setReservedProp(.SARNum, 1);
+    z.setReservedProp(.SARDen, 1);
+    z.setReservedProp(.SceneChangeNext, true);
+    z.setReservedProp(.SceneChangePrev, false);
+    z.deleteReservedProp(.Field);
     z.setInt("k", 1, .Replace);
     z.setFloat("k", 1.0, .Replace);
     z.setIntArray("k", &.{ 1, 2 });
     z.setFloatArray("k", &.{ 1.0, 2.0 });
     z.setData("k", "d", .Utf8, .Replace);
     z.setError("e");
-    z.setError2("{s}", .{"e"});
+    z.setErrorFmt("{s}", .{"e"});
     z.deleteKey("k");
     _ = z.setEmpty("k", .Int);
     const node: ?*vs.Node = null;
     _ = z.setNode("k", node, .Replace);
     _ = z.consumeNode("k", node, .Replace);
-    const frame: ?*vs.Frame = null;
+    const frame: ?*const vs.Frame = null;
     _ = z.setFrame("k", frame, .Replace);
     _ = z.consumeFrame("k", frame, .Replace);
     const func: ?*vs.Function = null;
@@ -172,22 +193,6 @@ fn touchZMapWrites(z: anytype) void {
     _ = z.consumeFunction("k", func, .Replace);
     z.setAlpha(frame);
     z.consumeAlpha(frame);
-    z.setChromaLocation(.LEFT);
-    z.setRange(.LIMITED);
-    z.setColorRange(.LIMITED);
-    z.setFieldBased(.PROGRESSIVE);
-    z.setMatrix(.BT709);
-    z.setPrimaries(.BT709);
-    z.setTransfer(.LINEAR);
-    z.setDurationNum(1);
-    z.setDurationDen(1);
-    z.setCombed(false);
-    z.setField(1);
-    z.setPictType("I");
-    z.setSARNum(1);
-    z.setSARDen(1);
-    z.setSceneChangeNext(true);
-    z.setSceneChangePrev(false);
     z.setVideoFormat("k", .GrayS, .Replace);
 }
 
@@ -196,33 +201,26 @@ fn touchZFrameReads(z: anytype) void {
     _ = z.getWidth(0);
     _ = z.getHeightSigned(0);
     _ = z.getWidthSigned(0);
-    _ = z.getStride(0);
-    _ = z.getStride2(u8, 0);
-    _ = z.getStride2(u16, 0);
-    _ = z.getStride2(f32, 0);
-    _ = z.getDimensions(0);
-    _ = z.getDimensions2(u8, 0);
-    _ = z.getDimensions3(0);
-    _ = z.getReadSlice(0);
-    _ = z.getReadSlices();
-    _ = z.getReadSlice2(u8, 0);
-    _ = z.getReadSlice2(u16, 0);
-    _ = z.getReadSlice2(f32, 0);
-    _ = z.getReadSlices2(u8);
+    _ = z.getStride(u8, 0);
+    _ = z.getStride(u16, 0);
+    _ = z.getStride(f32, 0);
+    _ = z.getDimensions(u8, 0);
+    _ = z.getDimensions(u16, 0);
+    _ = z.getReadSlice(u8, 0);
+    _ = z.getReadSlice(u16, 0);
+    _ = z.getReadSlice(f32, 0);
+    _ = z.getReadSlices(u8);
     _ = z.getPropertiesRO();
-    _ = z.newVideoFrame();
-    _ = z.newVideoFrame2(.{ true, false, true });
-    _ = z.newVideoFrame3(.{});
+    _ = z.newVideoFrame(.{});
+    _ = z.newVideoFrameCopyPlanes(.{ true, false, true });
     _ = z.copyFrame();
     _ = z.addFrameRef();
 }
 
 fn touchZFrameWrites(z: anytype) void {
-    _ = z.getWriteSlice(0);
-    _ = z.getWriteSlices();
-    _ = z.getWriteSlice2(u8, 0);
-    _ = z.getWriteSlice2(u16, 0);
-    _ = z.getWriteSlices2(u8);
+    _ = z.getWriteSlice(u8, 0);
+    _ = z.getWriteSlice(u16, 0);
+    _ = z.getWriteSlices(u8);
     _ = z.getPropertiesRW();
     z.deinit();
 }
@@ -231,21 +229,124 @@ fn touchZFrameWrites(z: anytype) void {
 // abi — facts the audit verified against the C headers
 // ---------------------------------------------------------------------------
 
-test "abi: VSAPI has exactly 116 function pointers, all nullable" {
-    try testing.expectEqual(@as(usize, 116), @typeInfo(vs.API).@"struct".field_types.len);
+test "abi: VSAPI has exactly 122 function pointers (API 4.3), all nullable" {
+    try testing.expectEqual(122, @typeInfo(vs.API).@"struct".field_types.len);
     inline for (@typeInfo(vs.API).@"struct".field_types) |field_type| {
         try testing.expect(@typeInfo(field_type) == .optional);
+    }
+    if (@sizeOf(*anyopaque) == 8) {
+        try testing.expectEqual(976, @sizeOf(vs.API));
+        try testing.expectEqual(928, @offsetOf(vs.API, "getCoreInfo2"));
+        try testing.expectEqual(936, @offsetOf(vs.API, "createVideoFilterEx"));
+        try testing.expectEqual(952, @offsetOf(vs.API, "getVulkanAPI"));
+        try testing.expectEqual(968, @offsetOf(vs.API, "getFrameResidency"));
     }
 }
 
 test "abi: VSSCRIPTAPI and VSPLUGINAPI shapes" {
+    try testing.expectEqual(20, @typeInfo(vss.API).@"struct".field_types.len);
     inline for (@typeInfo(vss.API).@"struct".field_types) |field_type| {
         try testing.expect(@typeInfo(field_type) == .optional);
     }
+    if (@sizeOf(*anyopaque) == 8) {
+        try testing.expectEqual(160, @sizeOf(vss.API));
+        try testing.expectEqual(128, @offsetOf(vss.API, "getOutputNodeEx"));
+        try testing.expectEqual(152, @offsetOf(vss.API, "getVariableEx"));
+    }
     // getAPIVersion, configPlugin, registerFunction
-    try testing.expectEqual(@as(usize, 3), @typeInfo(vs.PLUGINAPI).@"struct".field_types.len);
-    try testing.expectEqual(@as(c_int, 4), vss.VSSCRIPT_API_MAJOR);
-    try testing.expectEqual(@as(c_int, 4), vs.VAPOURSYNTH_API_MAJOR);
+    try testing.expectEqual(3, @typeInfo(vs.PLUGINAPI).@"struct".field_types.len);
+    try testing.expectEqual(4, vss.VSSCRIPT_API_MAJOR);
+    try testing.expectEqual(4, vs.VAPOURSYNTH_API_MAJOR);
+    try testing.expectEqual(3, vs.VAPOURSYNTH_API_MINOR);
+    try testing.expectEqual(4, vss.VSSCRIPT_API_MINOR);
+    try testing.expectEqual(vs.makeVersion(4, 3), vs.VAPOURSYNTH_API_VERSION);
+    try testing.expectEqual(vs.makeVersion(4, 4), vss.VSSCRIPT_API_VERSION);
+    try testing.expect(vs.ApiVersion.v4_3.atLeast(.v4_1));
+    try testing.expect(!vs.ApiVersion.v4_1.atLeast(.v4_2));
+    try testing.expect(vss.ApiVersion.v4_4.atLeast(.v4_1));
+    try testing.expect(!vss.ApiVersion.v4_1.atLeast(.v4_4));
+}
+
+test "abi: API 4.2/4.3 types (CoreInfo2, FilterFlags, NodeResidency, ScriptGetFlags)" {
+    try testing.expectEqual(0, @backingInt(vs.NodeResidency.CPU));
+    try testing.expectEqual(1, @backingInt(vs.NodeResidency.GPU));
+    try testing.expectEqual(@bitSizeOf(c_int), @bitSizeOf(vs.FilterFlags));
+    try testing.expectEqual(0, @as(c_int, @bitCast(vs.FilterFlags{})));
+    try testing.expectEqual(1, @as(c_int, @bitCast(vs.FilterFlags{ .gpu_output = true })));
+    try testing.expectEqual(@bitSizeOf(c_int), @bitSizeOf(vss.ScriptGetFlags));
+    try testing.expectEqual(1, @as(c_int, @bitCast(vss.ScriptGetFlags{ .allow_gpu_resident = true })));
+    if (@sizeOf(*anyopaque) == 8) {
+        try testing.expectEqual(40, @sizeOf(vs.CoreInfo2));
+        try testing.expectEqual(16, @offsetOf(vs.CoreInfo2, "creationFlags"));
+        try testing.expectEqual(24, @offsetOf(vs.CoreInfo2, "maxFramebufferSize"));
+    }
+}
+
+test "abi: VSVulkan4 structs and dispatch tables match C headers (64-bit)" {
+    try testing.expectEqual(122, @typeInfo(vsvk.Functions).@"struct".field_types.len);
+    try testing.expectEqual(44, @typeInfo(vsvk.API).@"struct".field_types.len);
+    inline for (@typeInfo(vsvk.API).@"struct".field_types) |field_type| {
+        try testing.expect(@typeInfo(field_type) == .optional);
+    }
+    try testing.expectEqual(0, @backingInt(vsvk.QueueType.compute));
+    try testing.expectEqual(1, @backingInt(vsvk.QueueType.transfer));
+    try testing.expectEqual(0, @backingInt(vsvk.DrainResult.drained));
+    try testing.expectEqual(1, @backingInt(vsvk.DrainResult.incomplete));
+    try testing.expectEqual(2, @backingInt(vsvk.DrainResult.device_lost));
+    try testing.expect(vsvk.DrainResult.drained.isSafeToDestroy());
+    try testing.expect(!vsvk.DrainResult.incomplete.isSafeToDestroy());
+    try testing.expect(vsvk.DrainResult.device_lost.isSafeToDestroy());
+
+    if (@sizeOf(*anyopaque) != 8) return error.SkipZigTest;
+
+    try testing.expectEqual(976, @sizeOf(vsvk.Functions));
+    try testing.expectEqual(144, @offsetOf(vsvk.Functions, "vkDeviceWaitIdle"));
+    try testing.expectEqual(792, @offsetOf(vsvk.Functions, "vkGetSemaphoreCounterValue"));
+    try testing.expectEqual(968, @offsetOf(vsvk.Functions, "vkCmdEndDebugUtilsLabelEXT"));
+
+    try testing.expectEqual(48, @sizeOf(vsvk.CoreHandles));
+    try testing.expectEqual(32, @offsetOf(vsvk.CoreHandles, "computeQueueFamily"));
+    try testing.expectEqual(44, @offsetOf(vsvk.CoreHandles, "transferQueueIndex"));
+
+    try testing.expectEqual(32, @sizeOf(vsvk.PlaneInfo));
+    try testing.expectEqual(16, @offsetOf(vsvk.PlaneInfo, "readySemaphore"));
+    try testing.expectEqual(24, @offsetOf(vsvk.PlaneInfo, "readyValue"));
+
+    try testing.expectEqual(40, @sizeOf(vsvk.BufferInfo));
+    try testing.expectEqual(16, @offsetOf(vsvk.BufferInfo, "mapped"));
+    try testing.expectEqual(32, @offsetOf(vsvk.BufferInfo, "memoryFlags"));
+
+    try testing.expectEqual(40, @sizeOf(vsvk.MemoryInfo));
+    try testing.expectEqual(24, @offsetOf(vsvk.MemoryInfo, "mapped"));
+    try testing.expectEqual(32, @offsetOf(vsvk.MemoryInfo, "memoryFlags"));
+
+    try testing.expectEqual(56, @sizeOf(vsvk.ExportedMemory));
+    try testing.expectEqual(16, @offsetOf(vsvk.ExportedMemory, "memoryTypeIndex"));
+    try testing.expectEqual(24, @offsetOf(vsvk.ExportedMemory, "offset"));
+    try testing.expectEqual(40, @offsetOf(vsvk.ExportedMemory, "handleType"));
+    try testing.expectEqual(48, @offsetOf(vsvk.ExportedMemory, "handle"));
+
+    try testing.expectEqual(16, @sizeOf(vsvk.ExportedSemaphore));
+    try testing.expectEqual(8, @offsetOf(vsvk.ExportedSemaphore, "handle"));
+
+    try testing.expectEqual(336, @sizeOf(vsvk.CoreInfo));
+    try testing.expectEqual(288, @offsetOf(vsvk.CoreInfo, "deviceUUID"));
+    try testing.expectEqual(304, @offsetOf(vsvk.CoreInfo, "deviceLUID"));
+    try testing.expectEqual(320, @offsetOf(vsvk.CoreInfo, "exportHandleType"));
+    try testing.expectEqual(328, @offsetOf(vsvk.CoreInfo, "unifiedMemory"));
+
+    try testing.expectEqual(568, @sizeOf(vsvk.DeviceListEntry));
+    try testing.expectEqual(264, @offsetOf(vsvk.DeviceListEntry, "deviceMemory"));
+    try testing.expectEqual(276, @offsetOf(vsvk.DeviceListEntry, "unusableReason"));
+    try testing.expectEqual(532, @offsetOf(vsvk.DeviceListEntry, "deviceUUID"));
+    try testing.expectEqual(560, @offsetOf(vsvk.DeviceListEntry, "deviceLUIDValid"));
+
+    try testing.expectEqual(352, @sizeOf(vsvk.API));
+    try testing.expectEqual(64, @offsetOf(vsvk.API, "newGPUVideoFrame"));
+    try testing.expectEqual(320, @offsetOf(vsvk.API, "exportGPUPlane"));
+    try testing.expectEqual(344, @offsetOf(vsvk.API, "getExportableFrameFilter"));
+
+    try testing.expectEqual(24, @sizeOf(vsvk.VkMemoryRequirements));
 }
 
 test "abi: MapPropertyError keeps the swapped Index/Error values" {
@@ -295,6 +396,15 @@ test "abi: preset format ids follow VS_MAKE_VIDEO_ID" {
     try testing.expectEqual(vs.makeVideoID(.Gray, .Integer, 8, 0, 0), @backingInt(vs.PresetVideoFormat.Gray8));
     try testing.expectEqual(vs.makeVideoID(.YUV, .Integer, 8, 1, 1), @backingInt(vs.PresetVideoFormat.YUV420P8));
     try testing.expectEqual(vs.makeVideoID(.YUV, .Float, 32, 0, 0), @backingInt(vs.PresetVideoFormat.YUV444PS));
+    try testing.expectEqual(vs.makeVideoID(.YUV, .Integer, 16, 2, 2), @backingInt(vs.PresetVideoFormat.YUV410P16));
+    try testing.expectEqual(vs.makeVideoID(.YUV, .Integer, 16, 2, 0), @backingInt(vs.PresetVideoFormat.YUV411P16));
+    try testing.expectEqual(vs.makeVideoID(.YUV, .Integer, 16, 0, 1), @backingInt(vs.PresetVideoFormat.YUV440P16));
+    try testing.expectEqual(vs.makeVideoID(.YUV, .Float, 16, 2, 2), @backingInt(vs.PresetVideoFormat.YUV410PH));
+    try testing.expectEqual(vs.makeVideoID(.YUV, .Float, 32, 2, 2), @backingInt(vs.PresetVideoFormat.YUV410PS));
+    try testing.expectEqual(vs.makeVideoID(.YUV, .Float, 16, 2, 0), @backingInt(vs.PresetVideoFormat.YUV411PH));
+    try testing.expectEqual(vs.makeVideoID(.YUV, .Float, 32, 2, 0), @backingInt(vs.PresetVideoFormat.YUV411PS));
+    try testing.expectEqual(vs.makeVideoID(.YUV, .Float, 16, 0, 1), @backingInt(vs.PresetVideoFormat.YUV440PH));
+    try testing.expectEqual(vs.makeVideoID(.YUV, .Float, 32, 0, 1), @backingInt(vs.PresetVideoFormat.YUV440PS));
     try testing.expectEqual(vs.makeVideoID(.RGB, .Integer, 8, 0, 0), @backingInt(vs.PresetVideoFormat.RGB24));
     // concrete bit patterns
     try testing.expectEqual(@as(u32, 0x10080000), @backingInt(vs.PresetVideoFormat.Gray8));
@@ -471,14 +581,14 @@ test "helper: bitblt copies row-by-row honouring strides" {
     try testing.expectEqual(@as(u8, 42), dst3[0]);
 }
 
-test "helper: areValidDimensions respects chroma subsampling" {
+test "helper: VideoFormat.areValidDimensions respects chroma subsampling" {
     const yuv420 = vs.VideoFormat{ .colorFamily = .YUV, .subSamplingW = 1, .subSamplingH = 1 };
-    try testing.expect(vsh.areValidDimensions(&yuv420, 4, 4));
-    try testing.expect(!vsh.areValidDimensions(&yuv420, 3, 4)); // odd width
-    try testing.expect(!vsh.areValidDimensions(&yuv420, 4, 3)); // odd height
+    try testing.expect(yuv420.areValidDimensions(4, 4));
+    try testing.expect(!yuv420.areValidDimensions(3, 4)); // odd width
+    try testing.expect(!yuv420.areValidDimensions(4, 3)); // odd height
 
     const yuv444 = vs.VideoFormat{ .colorFamily = .YUV }; // ss 0,0
-    try testing.expect(vsh.areValidDimensions(&yuv444, 3, 3));
+    try testing.expect(yuv444.areValidDimensions(3, 3));
 }
 
 test "helper: video format / info comparison" {
@@ -492,21 +602,21 @@ test "helper: video format / info comparison" {
         .numPlanes = 3,
     };
     var b = a;
-    try testing.expect(vsh.isSameVideoFormat(&a, &b));
+    try testing.expect(a.isSame(&b));
     b.bitsPerSample = 10;
-    try testing.expect(!vsh.isSameVideoFormat(&a, &b));
+    try testing.expect(!a.isSame(&b));
 
     const vi = vs.VideoInfo{ .format = a, .width = 1920, .height = 1080 };
-    try testing.expect(vsh.isConstantVideoFormat(&vi));
+    try testing.expect(vi.isConstant());
     const undef = vs.VideoInfo{ .width = 1920, .height = 1080 }; // Undefined color family
-    try testing.expect(!vsh.isConstantVideoFormat(&undef));
+    try testing.expect(!undef.isConstant());
     const zerodim = vs.VideoInfo{ .format = a, .width = 0, .height = 1080 };
-    try testing.expect(!vsh.isConstantVideoFormat(&zerodim));
+    try testing.expect(!zerodim.isConstant());
 
     var vi2 = vi;
-    try testing.expect(vsh.isSameVideoInfo(&vi, &vi2));
+    try testing.expect(vi.isSame(&vi2));
     vi2.height = 720;
-    try testing.expect(!vsh.isSameVideoInfo(&vi, &vi2));
+    try testing.expect(!vi.isSame(&vi2));
 }
 
 test "helper: audio format / info comparison" {
@@ -518,19 +628,332 @@ test "helper: audio format / info comparison" {
         .channelLayout = 0b11,
     };
     var b = a;
-    try testing.expect(vsh.isSameAudioFormat(&a, &b));
+    try testing.expect(a.isSame(&b));
     b.channelLayout = 0b111;
-    try testing.expect(!vsh.isSameAudioFormat(&a, &b));
+    try testing.expect(!a.isSame(&b));
 
     const ai = vs.AudioInfo{ .format = a, .sampleRate = 48000 };
     var ai2 = ai;
-    try testing.expect(vsh.isSameAudioInfo(&ai, &ai2));
+    try testing.expect(ai.isSame(&ai2));
     ai2.sampleRate = 44100;
-    try testing.expect(!vsh.isSameAudioInfo(&ai, &ai2));
+    try testing.expect(!ai.isSame(&ai2));
 }
 
 test "helper: PluginID.toString" {
     try testing.expectEqualStrings("com.vapoursynth.std", vsh.PluginID.Std.toString());
     try testing.expectEqualStrings("com.vapoursynth.resize", vsh.PluginID.Resize.toString());
     try testing.expectEqualStrings("com.vapoursynth.text", vsh.PluginID.Text.toString());
+}
+
+test "helper: bitblt handles non-u8 pointers on both fast and strided paths" {
+    const src = [_]u16{ 0x0102, 0x0304, 0x0506, 0x0708 };
+    var dst: [4]u16 = @splat(0);
+    // Fast path: row_size == src_stride == dst_stride == 4 bytes (2 u16s per row x 2 rows = 8 bytes).
+    vsh.bitblt(&dst, 4, &src, 4, 4, 2);
+    try testing.expectEqualSlices(u16, &src, &dst);
+
+    // Strided path: 3 u16s/row source (stride 6), copy 2 u16s/row (4 bytes) into tightly packed dst (stride 4).
+    const src_pad = [_]u16{ 10, 20, 999, 30, 40, 999 };
+    var dst_tight: [4]u16 = @splat(0);
+    vsh.bitblt(&dst_tight, 4, &src_pad, 6, 4, 2);
+    try testing.expectEqualSlices(u16, &.{ 10, 20, 30, 40 }, &dst_tight);
+}
+
+test "helper: reduceRational, addRational, plane dims" {
+    var num: i64 = 24000;
+    var den: i64 = 1000;
+    vsh.reduceRational(&num, &den);
+    try testing.expectEqual(24, num);
+    try testing.expectEqual(1, den);
+
+    num = 1;
+    den = 6;
+    vsh.addRational(&num, &den, 1, 3); // 1/6 + 1/3 = 1/2
+    try testing.expectEqual(1, num);
+    try testing.expectEqual(2, den);
+
+    const yuv420 = vs.VideoFormat{ .colorFamily = .YUV, .subSamplingW = 1, .subSamplingH = 1 };
+    try testing.expectEqual(1920, yuv420.planeWidth(1920, 0));
+    try testing.expectEqual(960, yuv420.planeWidth(1920, 1));
+    try testing.expectEqual(1080, yuv420.planeHeight(1080, 0));
+    try testing.expectEqual(540, yuv420.planeHeight(1080, 1));
+
+    var raw_buf: [8]u8 = @splat(7);
+    const bi = vsvk.BufferInfo{ .mapped = &raw_buf, .size = raw_buf.len };
+    try testing.expectEqualSlices(u8, &raw_buf, bi.mappedBytes().?);
+    const unmapped = vsvk.BufferInfo{ .mapped = null, .size = 8 };
+    try testing.expect(unmapped.mappedBytes() == null);
+}
+
+test "plugin: checkArgString matches VapourSynth parseArgString rules and API version cap" {
+    const P43 = ZAPI.Plugin(.v4_3);
+    const P41 = ZAPI.Plugin(.v4_1);
+    // Valid signatures on API 4.3
+    try testing.expect(P43.checkArgString("", false) == null);
+    try testing.expect(P43.checkArgString("any", false) == null);
+    try testing.expect(P43.checkArgString("any", true) == null);
+    try testing.expect(P43.checkArgString("clip:vnode:gpu;sigma:float[]:opt:empty;ref:vframe:all:opt;", false) == null);
+    try testing.expect(P43.checkArgString("clip:vnode:gpu;", true) == null);
+    try testing.expect(P43.checkArgString("a:int;b:float;c:data;d:anode;e:aframe;f:func;", false) == null);
+
+    // API 4.1 accepts CPU signatures, rejects API 4.3 residency modifiers
+    try testing.expect(P41.checkArgString("clip:vnode;sigma:float[]:opt;", false) == null);
+    try testing.expect(P41.checkArgString("clip:vnode;", true) == null);
+    try testing.expect(P41.checkArgString("clip:vnode:gpu;", false) != null);
+    try testing.expect(P41.checkArgString("clip:vnode:all;", true) != null);
+
+    // Invalid signatures
+    try testing.expect(P43.checkArgString("clip;", false) != null);
+    try testing.expect(P43.checkArgString("1bad:int;", false) != null);
+    try testing.expect(P43.checkArgString("_bad:int;", false) != null);
+    try testing.expect(P43.checkArgString("x:int;x:float;", false) != null);
+    try testing.expect(P43.checkArgString("x:str;", false) != null);
+    try testing.expect(P43.checkArgString("x:int:empty;", false) != null);
+    try testing.expect(P43.checkArgString("x:int:gpu;", false) != null);
+    try testing.expect(P43.checkArgString("x:anode:gpu;", false) != null);
+    try testing.expect(P43.checkArgString("x:vnode:gpu:all;", false) != null);
+    try testing.expect(P43.checkArgString("x:vnode:opt:opt;", false) != null);
+    try testing.expect(P43.checkArgString("x:vnode:gup;", false) != null);
+
+    // Mock configPlugin verifies target API version is forwarded
+    const Capture = struct {
+        var last_api_ver: c_int = 0;
+        fn configPlugin(_: [*:0]const u8, _: [*:0]const u8, _: [*:0]const u8, _: c_int, api_ver: c_int, _: c_int, _: ?*vs.Plugin) callconv(.c) c_int {
+            last_api_ver = api_ver;
+            return 1;
+        }
+    };
+    const vspapi = vs.PLUGINAPI{
+        .getAPIVersion = null,
+        .configPlugin = Capture.configPlugin,
+        .registerFunction = null,
+    };
+    var dummy_plugin: usize = 0;
+    const plugin: *vs.Plugin = @ptrCast(&dummy_plugin);
+    P41.init(plugin, &vspapi).config("com.test.cpu", "testcpu", "Test CPU", .{ .major = 1, .minor = 0, .patch = 0 });
+    try testing.expectEqual(vs.makeVersion(4, 1), Capture.last_api_ver);
+    P43.init(plugin, &vspapi).config("com.test.gpu", "testgpu", "Test GPU", .{ .major = 1, .minor = 0, .patch = 0 });
+    try testing.expectEqual(vs.makeVersion(4, 3), Capture.last_api_ver);
+}
+
+// ---------------------------------------------------------------------------
+// mock-vtable — runtime execution tests for ZMap & ZFrame without VS runtime
+// ---------------------------------------------------------------------------
+
+const MockState = struct {
+    var last_err: [64]u8 = @splat(0);
+    var last_err_len: usize = 0;
+    var last_set_int: i64 = 0;
+    var last_set_data: [32]u8 = @splat(0);
+    var last_set_data_len: usize = 0;
+
+    var empty_str: [1]u8 = .{0};
+    var hello_str: [6]u8 = .{ 'h', 'e', 'l', 'l', 'o', 0 };
+    var ints_data = [_]i64{ 10, 20, 30 };
+    var frame_bytes: [8]u8 align(32) = .{ 1, 2, 3, 4, 5, 6, 7, 8 };
+
+    fn mapNumElements(_: ?*const vs.Map, key: [*:0]const u8) callconv(.c) c_int {
+        const k = std.mem.span(key);
+        if (std.mem.eql(u8, k, "empty_ints")) return 0;
+        if (std.mem.eql(u8, k, "empty_floats")) return 0;
+        if (std.mem.eql(u8, k, "ints")) return @intCast(ints_data.len);
+        if (std.mem.eql(u8, k, "strs")) return 2;
+        return -1;
+    }
+
+    fn mapGetType(_: ?*const vs.Map, key: [*:0]const u8) callconv(.c) vs.PropertyType {
+        const k = std.mem.span(key);
+        if (std.mem.eql(u8, k, "empty_ints") or std.mem.eql(u8, k, "ints")) return .Int;
+        if (std.mem.eql(u8, k, "empty_floats")) return .Float;
+        if (std.mem.eql(u8, k, "strs")) return .Data;
+        return .Unset;
+    }
+
+    fn mapGetInt(_: ?*const vs.Map, key: [*:0]const u8, index: c_int, err: ?*vs.MapPropertyError) callconv(.c) i64 {
+        const k = std.mem.span(key);
+        if (std.mem.eql(u8, k, "big")) {
+            err.?.* = .Success;
+            return 9999;
+        }
+        if (std.mem.eql(u8, k, "flag")) {
+            err.?.* = .Success;
+            return if (index == 0) 1 else 0;
+        }
+        if (std.mem.eql(u8, k, "_Matrix")) {
+            err.?.* = .Success;
+            return 1; // BT709
+        }
+        if (std.mem.eql(u8, k, "bad_enum")) {
+            err.?.* = .Success;
+            return 999;
+        }
+        err.?.* = .Unset;
+        return 0;
+    }
+
+    fn mapGetIntArray(_: ?*const vs.Map, key: [*:0]const u8, err: ?*vs.MapPropertyError) callconv(.c) ?[*]const i64 {
+        const k = std.mem.span(key);
+        if (std.mem.eql(u8, k, "ints")) {
+            err.?.* = .Success;
+            return &ints_data;
+        }
+        err.?.* = .Index;
+        return null;
+    }
+
+    fn mapGetDataSize(_: ?*const vs.Map, key: [*:0]const u8, index: c_int, err: ?*vs.MapPropertyError) callconv(.c) c_int {
+        const k = std.mem.span(key);
+        if (std.mem.eql(u8, k, "empty") or (std.mem.eql(u8, k, "strs") and index == 0)) {
+            err.?.* = .Success;
+            return 0;
+        }
+        if (std.mem.eql(u8, k, "hello") or (std.mem.eql(u8, k, "strs") and index == 1)) {
+            err.?.* = .Success;
+            return 5;
+        }
+        err.?.* = .Unset;
+        return -1;
+    }
+
+    fn mapGetData(_: ?*const vs.Map, key: [*:0]const u8, index: c_int, err: ?*vs.MapPropertyError) callconv(.c) ?[*]const u8 {
+        const k = std.mem.span(key);
+        if (std.mem.eql(u8, k, "empty") or (std.mem.eql(u8, k, "strs") and index == 0)) {
+            err.?.* = .Success;
+            return &empty_str;
+        }
+        if (std.mem.eql(u8, k, "hello") or (std.mem.eql(u8, k, "strs") and index == 1)) {
+            err.?.* = .Success;
+            return &hello_str;
+        }
+        err.?.* = .Unset;
+        return null;
+    }
+
+    fn mapSetInt(_: ?*vs.Map, _: [*:0]const u8, val: i64, _: vs.MapAppendMode) callconv(.c) c_int {
+        last_set_int = val;
+        return 0;
+    }
+
+    fn mapSetData(_: ?*vs.Map, _: [*:0]const u8, data: [*]const u8, size: c_int, _: vs.DataTypeHint, _: vs.MapAppendMode) callconv(.c) c_int {
+        const n: usize = @intCast(size);
+        @memcpy(last_set_data[0..n], data[0..n]);
+        last_set_data_len = n;
+        return 0;
+    }
+
+    fn mapSetError(_: ?*vs.Map, msg: [*:0]const u8) callconv(.c) void {
+        const s = std.mem.span(msg);
+        @memcpy(last_err[0..s.len], s);
+        last_err_len = s.len;
+    }
+
+    fn getFrameWidth(_: ?*const vs.Frame, _: c_int) callconv(.c) c_int {
+        return 2;
+    }
+
+    fn getFrameHeight(_: ?*const vs.Frame, _: c_int) callconv(.c) c_int {
+        return 2;
+    }
+
+    fn getStride(_: ?*const vs.Frame, _: c_int) callconv(.c) isize {
+        return 4;
+    }
+
+    fn getReadPtr(_: ?*const vs.Frame, _: c_int) callconv(.c) ?[*]const u8 {
+        return &frame_bytes;
+    }
+
+    fn getWritePtr(_: ?*vs.Frame, _: c_int) callconv(.c) ?[*]u8 {
+        return &frame_bytes;
+    }
+};
+
+fn makeMockVsApi() vs.API {
+    var api: vs.API = std.mem.zeroes(vs.API);
+    api.mapNumElements = &MockState.mapNumElements;
+    api.mapGetType = &MockState.mapGetType;
+    api.mapGetInt = &MockState.mapGetInt;
+    api.mapGetIntArray = &MockState.mapGetIntArray;
+    api.mapGetDataSize = &MockState.mapGetDataSize;
+    api.mapGetData = &MockState.mapGetData;
+    api.mapSetInt = &MockState.mapSetInt;
+    api.mapSetData = &MockState.mapSetData;
+    api.mapSetError = &MockState.mapSetError;
+    api.getFrameWidth = &MockState.getFrameWidth;
+    api.getFrameHeight = &MockState.getFrameHeight;
+    api.getStride = &MockState.getStride;
+    api.getReadPtr = &MockState.getReadPtr;
+    api.getWritePtr = &MockState.getWritePtr;
+    return api;
+}
+
+test "mock-vtable: ZMap empty strings, empty arrays, comptime get/set, and setErrorFmt truncation" {
+    const api = makeMockVsApi();
+    var dummy_core: u8 = 0;
+    var dummy_map: u8 = 0;
+    const zapi = ZAPI.init(&api, @ptrCast(&dummy_core), null);
+    var err_buf: [8]u8 = undefined;
+    const m = zapi.initZMapWithBuf(@as(*vs.Map, @ptrCast(&dummy_map)), &err_buf);
+
+    // Empty string ("") is distinct from unset key (regression for dataSize < 1 bug).
+    try testing.expectEqual(0, m.dataSize("empty", 0).?);
+    try testing.expectEqualStrings("", m.getData("empty", 0).?);
+    try testing.expectEqualStrings("", m.getDataZ("empty", 0).?);
+    try testing.expectEqualStrings("hello", m.get([]const u8, "hello").?);
+    try testing.expect(m.getData("missing", 0) == null);
+
+    // getDataArray handles empty string elements without panicking.
+    const strs = m.getDataArray("strs", testing.allocator).?;
+    defer testing.allocator.free(strs);
+    try testing.expectEqual(2, strs.len);
+    try testing.expectEqualStrings("", strs[0]);
+    try testing.expectEqualStrings("hello", strs[1]);
+
+    // Empty typed arrays return empty slice for matching type, null for wrong type.
+    try testing.expectEqual(0, m.numElements("empty_ints").?);
+    try testing.expectEqual(0, m.getIntArray("empty_ints").?.len);
+    try testing.expect(m.getFloatArray("empty_ints") == null);
+    try testing.expectEqual(0, m.getFloatArray("empty_floats").?.len);
+    try testing.expectEqualSlices(i64, &.{ 10, 20, 30 }, m.get([]const i64, "ints").?);
+
+    // Unified get / getAt / getReservedProp / set with saturation and enum validation.
+    try testing.expectEqual(@as(u8, 255), m.get(u8, "big").?);
+    try testing.expectEqual(true, m.get(bool, "flag").?);
+    try testing.expectEqual(false, m.getAt(bool, "flag", 1).?);
+    try testing.expectEqual(vsc.MatrixCoefficient.BT709, m.getReservedProp(.Matrix).?);
+    try testing.expect(m.get(vsc.MatrixCoefficient, "bad_enum") == null);
+
+    m.setReservedProp(.Range, .FULL);
+    try testing.expectEqual(1, MockState.last_set_int);
+
+    // setData accepts raw binary slices containing embedded NUL bytes.
+    const bin = [_]u8{ 1, 0, 2, 0 };
+    m.setData("bin", &bin, .Binary, .Replace);
+    try testing.expectEqualSlices(u8, &bin, MockState.last_set_data[0..MockState.last_set_data_len]);
+
+    // setErrorFmt formats normally and truncates cleanly when message exceeds buffer.
+    m.setErrorFmt("ok:{d}", .{7});
+    try testing.expectEqualStrings("ok:7", MockState.last_err[0..MockState.last_err_len]);
+    m.setErrorFmt("long message {d}", .{12345});
+    try testing.expectEqualStrings("long me", MockState.last_err[0..MockState.last_err_len]);
+}
+
+test "mock-vtable: ZFrame slices and dimensions" {
+    const api = makeMockVsApi();
+    var dummy_core: u8 = 0;
+    var dummy_frame: u8 = 0;
+    const zapi = ZAPI.init(&api, @ptrCast(&dummy_core), null);
+    const f = ZAPI.ZFrame(*vs.Frame).init(&zapi, @ptrCast(&dummy_frame));
+
+    const dims = f.getDimensions(u8, 0);
+    try testing.expectEqual(2, dims.width);
+    try testing.expectEqual(2, dims.height);
+    try testing.expectEqual(4, dims.stride);
+    const w, const h, const s = f.getDimensions(u16, 0).tuple();
+    try testing.expectEqual(2, w);
+    try testing.expectEqual(2, h);
+    try testing.expectEqual(2, s);
+    try testing.expectEqual(8, f.getReadSlice(u8, 0).len);
+    try testing.expectEqual(4, f.getReadSlice(u16, 0).len);
+    try testing.expectEqual(4, f.getWriteSlice(u16, 0).len);
 }

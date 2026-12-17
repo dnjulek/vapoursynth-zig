@@ -4,8 +4,8 @@ const std = @import("std");
 
 const module = @import("../module.zig");
 const vs = module.vapoursynth4;
-const vsc = module.vsconstants;
 const vsh = module.vshelper;
+const vsvk = module.vsvulkan4;
 
 const AudioFormat = vs.AudioFormat;
 const AudioInfo = vs.AudioInfo;
@@ -14,8 +14,10 @@ const ColorFamily = vs.ColorFamily;
 const Core = vs.Core;
 const CoreCreationFlags = vs.CoreCreationFlags;
 const CoreInfo = vs.CoreInfo;
+const CoreInfo2 = vs.CoreInfo2;
 const DataTypeHint = vs.DataTypeHint;
 const FilterDependency = vs.FilterDependency;
+const FilterFlags = vs.FilterFlags;
 const FilterFree = vs.FilterFree;
 const FilterGetFrame = vs.FilterGetFrame;
 const FilterMode = vs.FilterMode;
@@ -33,6 +35,7 @@ const MapPropertyError = vs.MapPropertyError;
 const MediaType = vs.MediaType;
 const MessageType = vs.MessageType;
 const Node = vs.Node;
+const NodeResidency = vs.NodeResidency;
 const PluginFunction = vs.PluginFunction;
 const PLUGINAPI = vs.PLUGINAPI;
 const PresetVideoFormat = vs.PresetVideoFormat;
@@ -41,6 +44,7 @@ const PublicFunction = vs.PublicFunction;
 const SampleType = vs.SampleType;
 const VideoFormat = vs.VideoFormat;
 const VideoInfo = vs.VideoInfo;
+pub const ReservedProp = @import("zmap.zig").ReservedProp;
 pub const ZFrame = @import("zframe.zig").ZFrame;
 pub const ZMap = @import("zmap.zig").ZMap;
 
@@ -68,9 +72,9 @@ pub fn initZMap(self: *const ZAPI, map: anytype) ZMap(@TypeOf(map)) {
     return ZMap(@TypeOf(map)).init(map, self);
 }
 
-/// initialize ZMap with buffer for setError2
-pub fn initZMap2(self: *const ZAPI, map: anytype, print_buf: []u8) ZMap(@TypeOf(map)) {
-    return ZMap(@TypeOf(map)).init2(map, self, print_buf);
+/// Initialize ZMap with a scratch buffer for formatted `setErrorFmt`.
+pub fn initZMapWithBuf(self: *const ZAPI, map: anytype, print_buf: []u8) ZMap(@TypeOf(map)) {
+    return ZMap(@TypeOf(map)).initWithBuf(map, self, print_buf);
 }
 
 pub fn createZMap(self: *const ZAPI) ZMap(*Map) {
@@ -78,28 +82,50 @@ pub fn createZMap(self: *const ZAPI) ZMap(*Map) {
     return ZMap(@TypeOf(map)).init(map, self);
 }
 
+fn depsPtrLen(deps: ?[]const FilterDependency) struct { ?[*]const FilterDependency, c_int } {
+    return if (deps) |d| .{ d.ptr, @intCast(d.len) } else .{ null, 0 };
+}
+
 /// output nodes are appended to the clip key in the out map
 pub fn createVideoFilter(self: *const ZAPI, out: ?*Map, name: [:0]const u8, vi: *const VideoInfo, gf: FilterGetFrame, free: FilterFree, mode: FilterMode, deps: ?[]const FilterDependency, data: ?*anyopaque) void {
-    const ptr = if (deps) |d| d.ptr else null;
-    const len: i32 = if (deps) |d| @intCast(d.len) else 0;
+    const ptr, const len = depsPtrLen(deps);
     self.vsapi.createVideoFilter.?(out, name.ptr, vi, gf, free, mode, ptr, len, data, self.core);
 }
 /// same as createVideoFilter but returns a pointer to the VSNode directly or NULL on failure
 pub fn createVideoFilter2(self: *const ZAPI, name: [:0]const u8, vi: *const VideoInfo, gf: FilterGetFrame, free: FilterFree, mode: FilterMode, deps: ?[]const FilterDependency, instance_data: ?*anyopaque) ?*Node {
-    const ptr = if (deps) |d| d.ptr else null;
-    const len: i32 = if (deps) |d| @intCast(d.len) else 0;
+    const ptr, const len = depsPtrLen(deps);
     return self.vsapi.createVideoFilter2.?(name.ptr, vi, gf, free, mode, ptr, len, instance_data, self.core);
+}
+/// Same as createVideoFilter plus FilterFlags (API 4.3).
+pub fn createVideoFilterEx(self: *const ZAPI, out: ?*Map, name: [:0]const u8, vi: *const VideoInfo, gf: FilterGetFrame, free: FilterFree, mode: FilterMode, flags: FilterFlags, deps: ?[]const FilterDependency, data: ?*anyopaque) void {
+    const ptr, const len = depsPtrLen(deps);
+    self.vsapi.createVideoFilterEx.?(out, name.ptr, vi, gf, free, mode, flags, ptr, len, data, self.core);
+}
+/// Same as createVideoFilter2 plus FilterFlags (API 4.3).
+pub fn createVideoFilterEx2(self: *const ZAPI, name: [:0]const u8, vi: *const VideoInfo, gf: FilterGetFrame, free: FilterFree, mode: FilterMode, flags: FilterFlags, deps: ?[]const FilterDependency, instance_data: ?*anyopaque) ?*Node {
+    const ptr, const len = depsPtrLen(deps);
+    return self.vsapi.createVideoFilterEx2.?(name.ptr, vi, gf, free, mode, flags, ptr, len, instance_data, self.core);
+}
+/// Returns the core's Vulkan GPU API table (API 4.3).
+pub fn getVulkanAPI(self: *const ZAPI) *const vsvk.API {
+    return self.vsapi.getVulkanAPI.?();
+}
+/// Returns NodeResidency; .GPU when the node was created with gpu_output (API 4.3).
+pub fn getNodeResidency(self: *const ZAPI, node: ?*Node) NodeResidency {
+    return self.vsapi.getNodeResidency.?(node);
+}
+/// Returns NodeResidency for a frame (API 4.3).
+pub fn getFrameResidency(self: *const ZAPI, frame: ?*const Frame) NodeResidency {
+    return self.vsapi.getFrameResidency.?(frame);
 }
 /// output nodes are appended to the clip key in the out map
 pub fn createAudioFilter(self: *const ZAPI, out: ?*Map, name: [:0]const u8, ai: *const AudioInfo, gf: FilterGetFrame, free: FilterFree, mode: FilterMode, deps: ?[]const FilterDependency, instance_data: ?*anyopaque) void {
-    const ptr = if (deps) |d| d.ptr else null;
-    const len: i32 = if (deps) |d| @intCast(d.len) else 0;
+    const ptr, const len = depsPtrLen(deps);
     self.vsapi.createAudioFilter.?(out, name.ptr, ai, gf, free, mode, ptr, len, instance_data, self.core);
 }
 /// same as createAudioFilter but returns a pointer to the VSNode directly or NULL on failure
 pub fn createAudioFilter2(self: *const ZAPI, name: [:0]const u8, ai: *const AudioInfo, gf: FilterGetFrame, free: FilterFree, mode: FilterMode, deps: ?[]const FilterDependency, instance_data: ?*anyopaque) ?*Node {
-    const ptr = if (deps) |d| d.ptr else null;
-    const len: i32 = if (deps) |d| @intCast(d.len) else 0;
+    const ptr, const len = depsPtrLen(deps);
     return self.vsapi.createAudioFilter2.?(name.ptr, ai, gf, free, mode, ptr, len, instance_data, self.core);
 }
 /// Use right after create*Filter*, sets the correct cache mode for using the cacheFrame API and returns the recommended upper number of additional frames to cache per request
@@ -397,7 +423,7 @@ pub fn mapGetDataTypeHint(self: *const ZAPI, map: ?*const Map, key: [:0]const u8
     return self.vsapi.mapGetDataTypeHint.?(map, key.ptr, index, err);
 }
 /// Sets binary data to the specified key in a map. Multiple values can be associated with one key, but they must all be the same type.
-pub fn mapSetData(self: *const ZAPI, map: ?*Map, key: [:0]const u8, data: [:0]const u8, dth: DataTypeHint, mode: MapAppendMode) i32 {
+pub fn mapSetData(self: *const ZAPI, map: ?*Map, key: [:0]const u8, data: []const u8, dth: DataTypeHint, mode: MapAppendMode) i32 {
     return self.vsapi.mapSetData.?(map, key.ptr, data.ptr, @intCast(data.len), dth, mode);
 }
 /// Retrieves a node from a map. Returns a pointer to the node on success, or NULL in case of error.
@@ -419,11 +445,11 @@ pub fn mapGetFrame(self: *const ZAPI, map: ?*const Map, key: [:0]const u8, index
     return self.vsapi.mapGetFrame.?(map, key.ptr, index, err);
 }
 /// Sets a frame to the specified key in a map.
-pub fn mapSetFrame(self: *const ZAPI, map: ?*Map, key: [:0]const u8, frame: ?*Frame, mode: MapAppendMode) i32 {
+pub fn mapSetFrame(self: *const ZAPI, map: ?*Map, key: [:0]const u8, frame: ?*const Frame, mode: MapAppendMode) i32 {
     return self.vsapi.mapSetFrame.?(map, key.ptr, frame, mode);
 }
 /// Sets a frame to the specified key in a map and decreases the reference count.
-pub fn mapConsumeFrame(self: *const ZAPI, map: ?*Map, key: [:0]const u8, frame: ?*Frame, mode: MapAppendMode) i32 {
+pub fn mapConsumeFrame(self: *const ZAPI, map: ?*Map, key: [:0]const u8, frame: ?*const Frame, mode: MapAppendMode) i32 {
     return self.vsapi.mapConsumeFrame.?(map, key.ptr, frame, mode);
 }
 /// Retrieves a function from a map. Returns a pointer to the function on success, or NULL in case of error.
@@ -526,6 +552,10 @@ pub fn setThreadCount(self: *const ZAPI, threads: i32) i32 {
 pub fn getCoreInfo(self: *const ZAPI, core: ?*Core, info: *CoreInfo) void {
     self.vsapi.getCoreInfo.?(core, info);
 }
+/// Returns extended information about the VapourSynth core (API 4.2).
+pub fn getCoreInfo2(self: *const ZAPI, core: ?*Core, info: *CoreInfo2) void {
+    self.vsapi.getCoreInfo2.?(core, info);
+}
 /// Returns the highest VAPOURSYNTH_API_VERSION the library support.
 pub fn getAPIVersion(self: *const ZAPI) i32 {
     return self.vsapi.getAPIVersion.?();
@@ -543,12 +573,136 @@ pub fn removeLogHandler(self: *const ZAPI, handle: ?*LogHandle) i32 {
     return self.vsapi.removeLogHandler.?(handle, self.core);
 }
 
-pub const Plugin = struct {
-    pub fn config(id: [:0]const u8, namespace: [:0]const u8, name: [:0]const u8, comptime version: std.SemanticVersion, plugin: *vs.Plugin, vspapi: *const PLUGINAPI) void {
-        _ = vspapi.configPlugin.?(id, namespace, name, vs.makeVersion(version.major, version.minor), vs.VAPOURSYNTH_API_VERSION, 0, plugin);
-    }
+/// Plugin registration helper parameterized by the target VapourSynth API version
+/// (e.g. `ZAPI.Plugin(.v4_1).init(plugin, vspapi)` for wide old-core compatibility, or
+/// `ZAPI.Plugin(.v4_3).init(plugin, vspapi)` for R82+ GPU plugins).
+pub fn Plugin(comptime api_version: vs.ApiVersion) type {
+    return struct {
+        const Self = @This();
+        plugin: *vs.Plugin,
+        vspapi: *const PLUGINAPI,
 
-    pub fn function(name: [:0]const u8, args: [:0]const u8, return_type: [:0]const u8, create: vs.PublicFunction2, plugin: *vs.Plugin, vspapi: *const PLUGINAPI) void {
-        _ = vspapi.registerFunction.?(name, args, return_type, create, null, plugin);
-    }
-};
+        pub fn init(plugin: *vs.Plugin, vspapi: *const PLUGINAPI) Self {
+            return .{ .plugin = plugin, .vspapi = vspapi };
+        }
+
+        pub fn config(self: Self, id: [:0]const u8, namespace: [:0]const u8, name: [:0]const u8, comptime version: std.SemanticVersion) void {
+            _ = self.vspapi.configPlugin.?(
+                id,
+                namespace,
+                name,
+                vs.makeVersion(version.major, version.minor),
+                @backingInt(api_version),
+                0,
+                self.plugin,
+            );
+        }
+
+        /// Registers a filter function, validating `name`, `args`, and `return_type` at compile time
+        /// against VapourSynth's `VSPluginFunction::parseArgString` grammar for `api_version`.
+        pub fn function(
+            self: Self,
+            comptime name: [:0]const u8,
+            comptime args: [:0]const u8,
+            comptime return_type: [:0]const u8,
+            create: vs.PublicFunction,
+        ) void {
+            comptime {
+                if (!isValidIdentifier(name)) {
+                    @compileError("VapourSynth function name '" ++ name ++ "' is not a valid identifier");
+                }
+                validateArgString(args, false);
+                validateArgString(return_type, true);
+            }
+            _ = self.vspapi.registerFunction.?(name, args, return_type, create, null, self.plugin);
+        }
+
+        /// Runtime-string variant of `function` for dynamic filter registrations.
+        pub fn functionRuntime(self: Self, name: [:0]const u8, args: [:0]const u8, return_type: [:0]const u8, create: vs.PublicFunction) void {
+            _ = self.vspapi.registerFunction.?(name, args, return_type, create, null, self.plugin);
+        }
+
+        /// Check VapourSynth's identifier rule (`vscore.cpp:isValidIdentifier`):
+        /// ASCII letter followed by ASCII letters, digits, or `_`.
+        pub fn isValidIdentifier(s: []const u8) bool {
+            if (s.len == 0) return false;
+            if (!std.ascii.isAlphabetic(s[0])) return false;
+            for (s[1..]) |c| {
+                if (!std.ascii.isAlphanumeric(c) and c != '_') return false;
+            }
+            return true;
+        }
+
+        /// Validate a VapourSynth argument or return-type specification string for `api_version`.
+        /// Returns `null` when valid, or a static error message describing the first violation.
+        /// Mirrors `VSPluginFunction::parseArgString` in VapourSynth `src/core/vscore.cpp`.
+        pub fn checkArgString(spec: []const u8, is_return: bool) ?[]const u8 {
+            if (is_return and std.mem.eql(u8, spec, "any")) return null;
+
+            var seen_names: [64][]const u8 = undefined;
+            var seen_count: usize = 0;
+
+            var arg_it = std.mem.tokenizeScalar(u8, spec, ';');
+            while (arg_it.next()) |arg| {
+                var part_it = std.mem.tokenizeScalar(u8, arg, ':');
+                const arg_name = part_it.next() orelse continue;
+                const raw_type = part_it.next() orelse {
+                    if (std.mem.eql(u8, arg_name, "any")) continue;
+                    return "incomplete argument specifier (expected 'name:type')";
+                };
+
+                if (!isValidIdentifier(arg_name)) return "invalid argument identifier";
+                for (seen_names[0..seen_count]) |prev| {
+                    if (std.mem.eql(u8, prev, arg_name)) return "duplicate argument name";
+                }
+                if (seen_count < seen_names.len) {
+                    seen_names[seen_count] = arg_name;
+                    seen_count += 1;
+                }
+
+                const is_arr = raw_type.len > 2 and std.mem.endsWith(u8, raw_type, "[]");
+                const type_name = if (is_arr) raw_type[0 .. raw_type.len - 2] else raw_type;
+                const is_video = std.mem.eql(u8, type_name, "vnode") or std.mem.eql(u8, type_name, "vframe");
+                const valid_type = is_video or
+                    std.mem.eql(u8, type_name, "int") or
+                    std.mem.eql(u8, type_name, "float") or
+                    std.mem.eql(u8, type_name, "data") or
+                    std.mem.eql(u8, type_name, "anode") or
+                    std.mem.eql(u8, type_name, "aframe") or
+                    std.mem.eql(u8, type_name, "func");
+                if (!valid_type) return "invalid argument type";
+
+                var has_opt = false;
+                var has_empty = false;
+                var has_residency = false;
+                while (part_it.next()) |mod| {
+                    if (std.mem.eql(u8, mod, "opt")) {
+                        if (has_opt) return "duplicate ':opt' modifier";
+                        has_opt = true;
+                    } else if (std.mem.eql(u8, mod, "empty")) {
+                        if (has_empty) return "duplicate ':empty' modifier";
+                        has_empty = true;
+                    } else if (std.mem.eql(u8, mod, "gpu") or std.mem.eql(u8, mod, "all")) {
+                        if (comptime !api_version.atLeast(.v4_3)) return "residency modifier ':gpu' / ':all' requires VapourSynth API 4.3";
+                        if (!is_video) return "residency modifier ':gpu' / ':all' is only valid on vnode and vframe";
+                        if (has_residency) return "more than one residency modifier on argument";
+                        has_residency = true;
+                    } else {
+                        return "unknown argument modifier";
+                    }
+                }
+                if (has_empty and !is_arr) return "':empty' modifier is only valid on array arguments";
+            }
+            return null;
+        }
+
+        pub fn validateArgString(comptime spec: []const u8, comptime is_return: bool) void {
+            comptime {
+                @setEvalBranchQuota(@max(10_000, spec.len * 100));
+                if (checkArgString(spec, is_return)) |reason| {
+                    @compileError("Invalid VapourSynth signature '" ++ spec ++ "': " ++ reason);
+                }
+            }
+        }
+    };
+}

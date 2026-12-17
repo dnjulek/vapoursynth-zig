@@ -5,7 +5,6 @@ const vapoursynth = @import("vapoursynth");
 
 const math = std.math;
 const vs = vapoursynth.vapoursynth4;
-const vsh = vapoursynth.vshelper;
 const vsc = vapoursynth.vsconstants;
 const ZAPI = vapoursynth.ZAPI;
 const zon = @import("zon");
@@ -29,24 +28,24 @@ fn invertGetFrame(n: c_int, activation_reason: vs.ActivationReason, instance_dat
     } else if (activation_reason == .AllFramesReady) {
         const src = zapi.initZFrame(d.node, n);
         defer src.deinit();
-        const dst = src.newVideoFrame();
+        const dst = src.newVideoFrame(.{});
 
         const src_prop = src.getPropertiesRO();
         const dst_prop = dst.getPropertiesRW();
-        const prop_example: vsc.MatrixCoefficient = src_prop.getMatrix();
+        const prop_example: vsc.MatrixCoefficient = src_prop.getReservedProp(.Matrix) orelse .UNSPECIFIED;
         dst_prop.setInt("prop_example", @backingInt(prop_example), .Replace);
-        dst_prop.setChromaLocation(.TOP_LEFT);
-        dst_prop.setCombed(false);
-        dst_prop.setTransfer(.LOG_316);
+        dst_prop.setReservedProp(.ChromaLocation, .TOP_LEFT);
+        dst_prop.setReservedProp(.Combed, false);
+        dst_prop.setReservedProp(.Transfer, .LOG_316);
 
         var plane: u32 = 0;
         while (plane < d.vi.format.numPlanes) : (plane += 1) {
-            var srcp = src.getReadSlice(plane);
-            var dstp = dst.getWriteSlice(plane);
+            var srcp = src.getReadSlice(u8, plane);
+            var dstp = dst.getWriteSlice(u8, plane);
 
-            // getDimensions returns a tuple with [width, height, stride],
-            // use getDimensions2 if you want a struct.
-            const w, const h, const stride = src.getDimensions(plane);
+            // getDimensions returns PlaneDimensions (.width, .height, .stride);
+            // call .tuple() to destructure into (w, h, stride).
+            const w, const h, const stride = src.getDimensions(u8, plane).tuple();
 
             var y: u32 = 0;
             while (y < h) : (y += 1) {
@@ -81,18 +80,17 @@ fn invertCreate(in: ?*const vs.Map, out: ?*vs.Map, user_data: ?*anyopaque, core:
     const map_in = zapi.initZMap(in);
     const map_out = zapi.initZMap(out);
 
-    // getNodeVi returns a tuple with [vs.Node, vs.VideoInfo],
-    // use getNodeVi2 if you want a struct.
-    d.node, d.vi = map_in.getNodeVi("clip").?; // since "clip" is not optional, we can use “.?” here.
+    // getNodeVi returns a tuple { *vs.Node, *const vs.VideoInfo }.
+    d.node, d.vi = map_in.getNodeVi("clip").?; // since "clip" is not optional, we can use ".?" here.
 
-    if (!vsh.isConstantVideoFormat(d.vi) or (d.vi.format.sampleType != .Integer) or (d.vi.format.bitsPerSample != 8)) {
+    if (!d.vi.isConstant() or (d.vi.format.sampleType != .Integer) or (d.vi.format.bitsPerSample != 8)) {
         map_out.setError("Invert: only constant format 8bit integer input supported");
         zapi.freeNode(d.node);
         return;
     }
 
     // https://ziglang.org/documentation/master/#Optionals
-    const enabled = map_in.getValue(i32, "enabled") orelse 1;
+    const enabled = map_in.get(i32, "enabled") orelse 1;
 
     if ((enabled < 0) or (enabled > 1)) {
         map_out.setError("Invert: enabled must be 0 or 1");
@@ -113,6 +111,8 @@ fn invertCreate(in: ?*const vs.Map, out: ?*vs.Map, user_data: ?*anyopaque, core:
 }
 
 export fn VapourSynthPluginInit2(plugin: *vs.Plugin, vspapi: *const vs.PLUGINAPI) void {
-    ZAPI.Plugin.config("com.example.zinvert", "zinvert", "VapourSynth Invert Example", zon.version, plugin, vspapi);
-    ZAPI.Plugin.function("Filter", "clip:vnode;enabled:int:opt;prop:data:opt;path:data[]:opt;", "clip:vnode;", invertCreate, plugin, vspapi);
+    // Use .v4_1 for wide compatibility with older cores, or .v4_3 for R82+ GPU plugins.
+    const reg = ZAPI.Plugin(.v4_1).init(plugin, vspapi);
+    reg.config("com.example.zinvert", "zinvert", "VapourSynth Invert Example", zon.version);
+    reg.function("Filter", "clip:vnode;enabled:int:opt;prop:data:opt;path:data[]:opt;", "clip:vnode;", invertCreate);
 }
